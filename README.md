@@ -36,8 +36,8 @@ scripts/                 # 构建、开发运行、测试与 windres 路径包�
 原工程打包的是 electron-builder `portable` 单文件：外层程序释放内层应用到临时目录后启动。Rust 版采用同样结构：
 
 - 外层便携 EXE 内嵌内层 Rust GUI 可执行文件和 GNU 下动态链接所需的 `WebView2Loader.dll`。
-- 双击外层 EXE 后释放到 `%TEMP%\MochaExamPortable\<构建哈希>-<PID>\`，退出后自动清理临时目录。
-- 外层通过 `PORTABLE_EXECUTABLE_DIR` 把自身所在目录传给服务端，所以 `results\` 始终生成在双击的那个 EXE 旁边，而不是临时目录。
+- 双击外层 EXE 后释放到固定缓存目录 `%TEMP%\MochaExamPortable\mocha-portable-client\` 或 `mocha-portable-server\`（无 PID，路径固定；构建哈希与文件大小一致时直接复用缓存不重复写入，退出后不删除缓存目录）。固定路径可避免 Windows 防火墙因路径变化反复弹窗。
+- 外层通过 `PORTABLE_EXECUTABLE_DIR` 把自身所在目录传给服务端，所以 `results\` 按需生成在双击的那个 EXE 旁边，而不是缓存目录。
 - Windows 自带的 Microsoft Edge WebView2 Runtime 由系统提供（Windows 10/11 通常已预装）；如精简系统缺少该运行时，需先安装 WebView2 Runtime。
 
 ## 环境要求
