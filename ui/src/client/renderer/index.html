@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>摩卡局域网考试系统-客户端</title>
+  <link rel="stylesheet" href="../../shared/renderer.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="titlebar">
+    <div class="brand"><img class="brand-icon" src="../../shared/assets/icons/客户端.svg" alt="" width="22" height="22">摩卡局域网考试系统<span class="brand-subtitle">客户端</span></div>
+    <div id="titlebar-paper-name" class="titlebar-paper-name hidden"></div>
+    <div class="window-actions">
+      <button data-theme-toggle aria-label="切换主题"></button>
+      <button data-window-action="minimize" aria-label="最小化"><svg viewBox="0 0 20 20"><path d="M4 10h12"/></svg></button>
+      <button data-window-action="maximize" aria-label="最大化"><svg viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" rx="1"/></svg></button>
+      <button class="close" data-window-action="close" aria-label="关闭"><svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+    </div>
+  </header>
+
+  <main id="connect-screen" class="screen centered-screen">
+    <section class="connect-panel">
+      <div class="connection-symbol"><span></span><span></span><span></span><i></i></div>
+      <p class="eyebrow">NETWORK DISCOVERY</p>
+      <h1>正在连接考试服务端</h1>
+      <p class="muted">正在当前局域网内自动搜索，请确认服务端已经启动。</p>
+    </section>
+  </main>
+
+  <main id="login-screen" class="screen centered-screen hidden">
+    <section class="login-layout">
+      <div class="login-intro">
+        <h1>准备就绪，<br>专注每一次作答。</h1>
+        <p>请核对并填写你的考生信息。<br>考试期间可修改答案，全部作答完成后即可提交。</p>
+        <div class="paper-status-row"><span id="paper-dot" class="status-dot"></span><span id="paper-status">试卷读取中</span><svg class="paper-loading-icon" viewBox="0 0 24 24" aria-label="正在读取"><path d="M20 7h-6V1M4 17h6v6"/><path d="M5.5 8a8 8 0 0 1 13-2l1.5 2M18.5 16a8 8 0 0 1-13 2L4 16"/></svg></div>
+      </div>
+      <form id="login-form" class="login-card">
+        <div class="card-heading"><div><h2>考生登录</h2><p>所有信息均为必填项</p></div><span class="badge success"><span class="status-dot"></span>服务已连接</span></div>
+        <div class="field"><label for="class-id">班级</label><input id="class-id" name="classId" inputmode="numeric" autocomplete="off" placeholder="例如：2463"></div>
+        <div class="field"><label for="student-name">姓名</label><input id="student-name" name="name" autocomplete="off" placeholder="请输入姓名"></div>
+        <div class="field"><label for="student-id">学号</label><input id="student-id" name="studentId" inputmode="numeric" autocomplete="off" placeholder="例如：05"></div>
+        <div class="form-messages"><p id="login-error" class="form-error"></p><p id="submission-warning" class="form-error"></p></div>
+        <button id="login-button" class="primary-button full-button" type="submit" disabled>进入考试</button>
+      </form>
+    </section>
+  </main>
+
+  <main id="exam-screen" class="screen exam-screen hidden">
+    <aside id="exam-side-panel" class="exam-side-panel">
+      <div class="exam-side-info"><span class="exam-side-label">班级</span><span class="exam-side-colon">：</span><span id="exam-class-id" class="exam-side-value"></span></div>
+      <div class="exam-side-info"><span class="exam-side-label">姓名</span><span class="exam-side-colon">：</span><span id="exam-name" class="exam-side-value"></span></div>
+      <div class="exam-side-info"><span class="exam-side-label">学号</span><span class="exam-side-colon">：</span><span id="exam-student-id" class="exam-side-value"></span></div>
+      <button id="submit-button" class="primary-button" disabled>提交</button>
+    </aside>
+    <nav id="question-navigation" class="question-navigation" aria-label="题型导航"></nav>
+    <div id="exam-content" class="exam-content"></div>
+    <section id="submit-success" class="submit-success hidden">
+      <div class="success-check"><svg viewBox="0 0 32 32"><path d="m8 16 5 5L24 10"/></svg></div>
+      <p class="eyebrow">SUBMISSION COMPLETE</p><h2>试卷提交成功</h2>
+      <p class="submission-description">答题数据库已上传至服务端，现在可以关闭考试客户端。</p>
+      <div class="submission-actions">
+        <button id="return-login" class="secondary-button" type="button">返回登录界面</button>
+        <button id="exit-exam" class="primary-button" type="button">退出考试系统</button>
+      </div>
+    </section>
+  </main>
+  <div id="submit-modal" class="recovery-backdrop hidden">
+    <section class="recovery-dialog submit-dialog" role="alertdialog" aria-modal="true" aria-labelledby="submit-title" aria-describedby="submit-warning">
+      <div class="recovery-heading"><div class="recovery-icon"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg></div><h2 id="submit-title">提交试卷</h2></div>
+      <p id="submit-warning">提交后不可再次考试</p>
+      <div class="recovery-actions">
+        <button id="cancel-submit" class="secondary-button" type="button">取消</button>
+        <button id="confirm-submit" class="primary-button" type="button">确认</button>
+      </div>
+    </section>
+  </div>
+  <div id="identity-modal" class="recovery-backdrop hidden">
+    <section class="recovery-dialog submit-dialog" role="alertdialog" aria-modal="true" aria-labelledby="identity-title" aria-describedby="identity-warning">
+      <div class="recovery-heading"><div class="recovery-icon"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg></div><h2 id="identity-title">考生信息重复</h2></div>
+      <p id="identity-warning"></p>
+      <div class="recovery-actions">
+        <button id="cancel-identity" class="secondary-button" type="button">取消</button>
+        <button id="confirm-identity" class="primary-button" type="button">确定</button>
+      </div>
+    </section>
+  </div>
+  <div id="recovery-modal" class="recovery-backdrop hidden">
+    <section class="recovery-dialog" role="alertdialog" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-description">
+      <div class="recovery-heading"><div class="recovery-icon"><svg viewBox="0 0 24 24"><path d="M20 7h-7a5 5 0 0 0-5 5v7M4 17l4 4 4-4"/></svg></div><h2 id="recovery-title">考试连接已恢复</h2></div>
+      <p id="recovery-description">检测到考试连接曾中断。你可以保留当前作答并继续，或清空答案重新开始。</p>
+      <div class="recovery-actions">
+        <button id="resume-exam" class="primary-button" type="button">恢复之前的考试</button>
+        <button id="reset-recovery" class="secondary-button" type="button">重置考试</button>
+      </div>
+    </section>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <div id="profile-notification" class="profile-notification hidden" role="status" aria-live="polite"></div>
+  <script src="../../shared/chrome.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

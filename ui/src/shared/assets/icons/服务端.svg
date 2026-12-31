@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="serverGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#3B82F6;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#1E40AF;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#10B981;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#059669;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+
+  <!-- 原内容外接框：x 24~110，y 26~100（宽86，高74）
+       等比缩放至贴合128：scale = 128/86 ≈ 1.488
+       再平移使缩放后内容居中紧贴边界 -->
+  <g transform="translate(-35.7, -38.7) scale(1.488)">
+
+    <!-- 三层服务器机架 -->
+    <rect x="24" y="26" width="80" height="20" rx="4" fill="url(#serverGrad)"/>
+    <circle cx="36" cy="36" r="3" fill="#34D399"/>
+    <circle cx="46" cy="36" r="3" fill="#34D399"/>
+    <line x1="60" y1="36" x2="92" y2="36" stroke="#93C5FD" stroke-width="2" stroke-linecap="round"/>
+
+    <rect x="24" y="52" width="80" height="20" rx="4" fill="url(#serverGrad)"/>
+    <circle cx="36" cy="62" r="3" fill="#34D399"/>
+    <circle cx="46" cy="62" r="3" fill="#34D399"/>
+    <line x1="60" y1="62" x2="92" y2="62" stroke="#93C5FD" stroke-width="2" stroke-linecap="round"/>
+
+    <rect x="24" y="78" width="80" height="20" rx="4" fill="url(#serverGrad)"/>
+    <circle cx="36" cy="88" r="3" fill="#34D399"/>
+    <circle cx="46" cy="88" r="3" fill="#34D399"/>
+    <line x1="60" y1="88" x2="92" y2="88" stroke="#93C5FD" stroke-width="2" stroke-linecap="round"/>
+
+    <!-- S 字样覆盖在三层中央 -->
+    <text x="64" y="62" text-anchor="middle" dominant-baseline="central" font-family="Arial, Helvetica, sans-serif" font-size="44" font-weight="bold" fill="#FFFFFF">S</text>
+
+    <!-- 右下角安全盾牌 -->
+    <path d="M96 76 L110 70 L110 84 C110 92 103 97 96 100 C89 97 82 92 82 84 L82 70 Z" fill="url(#shieldGrad)"/>
+    <path d="M92 87 L95 90 L101 83" stroke="#FFFFFF" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  </g>
+</svg>

@@ -1,0 +1,13 @@
+[package]
+name = "mocha-portable-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+tauri-winres = "=0.3.7"
+
+[dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

@@ -1,0 +1,16 @@
+/target/
+/dist/
+results/
+/scripts/winres-bin/
+/apps/*/gen/
+/vendor/*/Cargo.lock
+*.log
+*.tmp
+*.temp
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+.DS_Store
+Thumbs.db
+desktop.ini

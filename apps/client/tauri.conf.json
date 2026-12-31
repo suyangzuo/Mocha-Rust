@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "摩卡局域网考试系统",
+  "version": "1.0.0",
+  "identifier": "cn.lanexam.client",
+  "build": {
+    "frontendDist": "../../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": []
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["../../assets/client.ico"]
+  }
+}

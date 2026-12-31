@@ -1,0 +1,20 @@
+[package]
+name = "mocha-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[dependencies]
+tauri.workspace = true
+dirs.workspace = true
+mocha-core = { path = "../mocha-core" }
+# Pin the internally coupled Tauri 2.13 crates to compatible versions.
+tauri-runtime = { version = "=2.13.1", default-features = false }
+tauri-runtime-wry = { version = "=2.14.0", default-features = false }
+tauri-codegen = "=2.8.1"
+tauri-macros = "=2.8.1"
+tauri-utils = { version = "=2.11.1", default-features = false }
+wry = { version = "=0.58.2", default-features = false }
+tao = { version = "=0.38.1", default-features = false }
+
