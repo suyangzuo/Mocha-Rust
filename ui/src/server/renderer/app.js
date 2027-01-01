@@ -409,16 +409,6 @@ function renderClasses(students) {
   document.getElementById('empty-state').classList.toggle('hidden', students.length > 0);
 }
 
-function renderLastUpdated(date) {
-  const container = document.getElementById('last-updated');
-  container.replaceChildren(element('span', 'time-label', '更新于 '));
-  const parts = date.toLocaleTimeString('zh-CN', { hour12: false }).split(':');
-  parts.forEach((part, index) => {
-    if (index) container.appendChild(element('span', 'time-separator', ':'));
-    container.appendChild(element('span', 'time-number', part));
-  });
-}
-
 function renderServerAddress(addresses, port) {
   const signature = JSON.stringify([addresses, port]);
   if (signature === lastAddressSignature) return;
@@ -458,16 +448,23 @@ async function refresh() {
     document.getElementById('metric-logged').textContent = data.students.filter((item) => item.loggedIn).length;
     document.getElementById('metric-submitted').textContent = data.students.filter((item) => item.submitted).length;
     currentPaperReady = data.paperReady;
+    const titlePaperNode = document.getElementById('titlebar-paper-name');
+    const showTitlePaper = currentPaperReady && Boolean(data.paperName);
+    titlePaperNode.classList.toggle('hidden', !showTitlePaper);
+    if (showTitlePaper) {
+      const paperStem = data.paperName.replace(/\.(md|markdown)$/i, '');
+      titlePaperNode.textContent = paperStem;
+      titlePaperNode.title = paperStem;
+    }
     const examStatus = document.getElementById('exam-status');
-    document.getElementById('exam-status-text').textContent = currentPaperReady ? '考试进行中' : '考试未开始';
-    examStatus.className = `badge ${currentPaperReady ? 'success' : 'danger'}`;
-    document.getElementById('metric-paper').textContent = currentPaperReady ? data.paperName.replace(/\.(md|markdown)$/i, '') : '未导入试卷';
+    const examStatusLabel = currentPaperReady ? '考试进行中' : '考试未开始';
+    examStatus.className = currentPaperReady ? 'success' : 'danger';
+    examStatus.title = examStatusLabel;
+    examStatus.setAttribute('aria-label', examStatusLabel);
+    renderImportPaperButton(currentPaperReady);
     document.getElementById('export-grades').disabled = !currentPaperReady;
     document.getElementById('reset-exam').disabled = !currentPaperReady;
-    document.getElementById('delete-paper').classList.toggle('hidden', !currentPaperReady);
-    document.getElementById('metric-import-paper').classList.toggle('hidden', currentPaperReady);
     renderServerAddress(data.addresses, data.httpPort);
-    renderLastUpdated(new Date());
     const error = document.getElementById('paper-error');
     error.textContent = data.paperError;
     error.classList.toggle('hidden', !data.paperError);
@@ -538,8 +535,25 @@ async function importPaper() {
   else if (!result.canceled) toast('试卷导入成功，客户端现在可以读取。');
   refresh();
 }
-document.getElementById('import-paper').addEventListener('click', importPaper);
-document.getElementById('metric-import-paper').addEventListener('click', importPaper);
+const importPaperIcon = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M12 18v-6M9 15l3-3 3 3"/>';
+const deletePaperIcon = '<path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6"/>';
+let renderedImportButtonPaperReady = null;
+
+function renderImportPaperButton(paperReady) {
+  if (renderedImportButtonPaperReady === paperReady) return;
+  renderedImportButtonPaperReady = paperReady;
+  const button = document.getElementById('import-paper');
+  const label = paperReady ? '删除试卷' : '导入试卷';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.querySelector('svg').innerHTML = paperReady ? deletePaperIcon : importPaperIcon;
+  document.getElementById('import-paper-label').textContent = label;
+}
+
+document.getElementById('import-paper').addEventListener('click', () => {
+  if (currentPaperReady) openDeleteModal();
+  else importPaper();
+});
 const deleteModal = document.getElementById('delete-modal');
 
 function closeDeleteModal() {
@@ -547,7 +561,7 @@ function closeDeleteModal() {
   deleteModal.classList.add('hidden');
   document.querySelector('.app-shell').inert = false;
   document.querySelector('.titlebar').inert = false;
-  document.getElementById('delete-paper').focus();
+  document.getElementById('import-paper').focus();
 }
 
 function openDeleteModal() {
@@ -556,8 +570,6 @@ function openDeleteModal() {
   deleteModal.classList.remove('hidden');
   document.getElementById('cancel-delete').focus();
 }
-
-document.getElementById('delete-paper').addEventListener('click', openDeleteModal);
 document.getElementById('cancel-delete').addEventListener('click', closeDeleteModal);
 document.getElementById('confirm-delete').addEventListener('click', async () => {
   const confirmButton = document.getElementById('confirm-delete');
@@ -569,7 +581,7 @@ document.getElementById('confirm-delete').addEventListener('click', async () => 
     closeDeleteModal();
     toast('当前试卷已删除。');
     await refresh();
-    document.getElementById('metric-import-paper').focus();
+    document.getElementById('import-paper').focus();
   } catch (error) {
     toast(`删除试卷失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
   } finally {
@@ -1074,9 +1086,11 @@ ipSettingInput.addEventListener('click', () => {
 });
 
 function renderInternetStatus(connected) {
-  const badge = document.getElementById('internet-status');
-  badge.className = `badge ${connected ? 'success' : 'danger'}`;
-  document.getElementById('internet-status-text').textContent = connected ? '外网已连接' : '外网已断开';
+  const status = document.getElementById('internet-status');
+  const label = connected ? '外网已连接' : '外网已断开';
+  status.className = connected ? 'success' : 'danger';
+  status.title = label;
+  status.setAttribute('aria-label', label);
 }
 window.serverApi.onInternetStatus(renderInternetStatus);
 window.serverApi.internetStatus().then((connected) => {

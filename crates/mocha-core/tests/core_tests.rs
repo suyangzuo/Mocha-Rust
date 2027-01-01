@@ -525,7 +525,9 @@ async fn server_http_sqlite_docx_and_state_flow_end_to_end() {
     let axml = String::from_utf8(unzip_stored_entries(&analysis)[2].1.clone()).unwrap();
     assert!(axml.contains("根据本文档的&quot;考试成绩详情&quot;"));
     assert!(axml.contains("科目名称：Linux操作系统管理"));
-    assert!(axml.contains("提交状态：已提交；总成绩：100/100"));
+    assert_eq!(axml.matches("<w:tbl>").count(), 1);
+    assert!(axml.contains("正确率") && axml.contains("总分"));
+    assert!(axml.contains(">100%<"));
 
     login_http("reconnected-client", &json!({"candidateId": "candidate-test-02", "classId": "2401", "name": "张三", "studentId": "02"}), "127.0.0.1", true, &exam_id).await.unwrap();
     assert_eq!(service.dashboard()["students"].as_array().unwrap().len(), 2);
@@ -1095,4 +1097,72 @@ const { ExamService } = require(path.join(process.argv[1], 'src/server/service.j
     client.close();
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn quality_analysis_docx_groups_by_class_with_per_type_ratio_and_rate() {
+    use mocha_core::docx::{create_quality_analysis_docx, ExportStudent, ExportType};
+
+    let type_row = |c1, t1, c2, t2| {
+        vec![
+            ExportType {
+                label: "单选题".into(),
+                total: t1,
+                correct: c1,
+                incorrect: t1 - c1,
+                earned: c1 as f64,
+                maximum: t1 as f64,
+            },
+            ExportType {
+                label: "判断题".into(),
+                total: t2,
+                correct: c2,
+                incorrect: t2 - c2,
+                earned: c2 as f64,
+                maximum: t2 as f64,
+            },
+        ]
+    };
+    let students = vec![
+        ExportStudent {
+            class_id: "2401".into(),
+            name: "张三".into(),
+            student_id: "01".into(),
+            submitted: true,
+            score: Some(80),
+            total_score: 100.0,
+            types: type_row(7, 10, 4, 6),
+        },
+        ExportStudent {
+            class_id: "2401".into(),
+            name: "李四".into(),
+            student_id: "02".into(),
+            submitted: true,
+            score: Some(50),
+            total_score: 100.0,
+            types: type_row(5, 10, 3, 6),
+        },
+        ExportStudent {
+            class_id: "2402".into(),
+            name: "王五".into(),
+            student_id: "01".into(),
+            submitted: false,
+            score: None,
+            total_score: 100.0,
+            types: type_row(0, 10, 0, 6),
+        },
+    ];
+    let bytes = create_quality_analysis_docx("测试科目", &students);
+    let entries = unzip_stored_entries(&bytes);
+    let xml = String::from_utf8(entries[2].1.clone()).unwrap();
+
+    assert_eq!(xml.matches("<w:tbl>").count(), 2);
+    assert!(xml.contains(">班级：2401</w:t>") && xml.contains(">班级：2402</w:t>"));
+    assert!(xml.contains(">学号</w:t>") && xml.contains(">姓名</w:t>"));
+    assert!(xml.contains(">单选题正确数/题量</w:t>") && xml.contains(">判断题正确数/题量</w:t>"));
+    assert!(xml.contains(">正确率</w:t>") && xml.contains(">总分</w:t>"));
+    assert!(xml.contains(">7/10</w:t>") && xml.contains(">4/6</w:t>"));
+    assert!(xml.contains(">68.8%</w:t>"));
+    assert!(xml.contains(">80</w:t>"));
+    assert!(xml.contains(">未提交</w:t>"));
 }

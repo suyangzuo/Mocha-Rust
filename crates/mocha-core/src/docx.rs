@@ -1,4 +1,5 @@
 use crate::exam::js_number_string;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct ExportType {
@@ -181,67 +182,72 @@ pub fn create_grades_docx(students: &[ExportStudent]) -> Vec<u8> {
 }
 
 pub fn create_quality_analysis_docx(subject: &str, students: &[ExportStudent]) -> Vec<u8> {
-    let widths = [1800, 1600, 1600, 1600, 2000];
     let prompt = "根据本文档的\"考试成绩详情\"，帮我生成这次考试的质量分析，共分4个模块：试题评析、答题分析、分析结论、改进措施；每个模块50-100个字";
     let mut content = String::new();
     content.push_str(&paragraph("质量分析提示词", true, 32));
     content.push_str(&paragraph(prompt, false, 22));
     content.push_str(&paragraph("考试成绩详情", true, 32));
     content.push_str(&paragraph(&format!("科目名称：{subject}"), false, 22));
+
+    let mut by_class: BTreeMap<&str, Vec<&ExportStudent>> = BTreeMap::new();
     for student in students {
-        content.push_str(&paragraph(
-            &format!(
-                "班级：{}；学号：{}；姓名：{}",
-                student.class_id, student.student_id, student.name
-            ),
-            true,
-            24,
-        ));
-        let status = if student.submitted {
-            format!(
-                "已提交；总成绩：{}/{}",
-                student
+        by_class
+            .entry(student.class_id.as_str())
+            .or_default()
+            .push(student);
+    }
+
+    let type_count = students.first().map(|s| s.types.len()).unwrap_or(0);
+    let type_width = if type_count > 0 {
+        (4400 / type_count).max(700)
+    } else {
+        4400
+    };
+    let mut widths = vec![1100, 1500];
+    for _ in 0..type_count {
+        widths.push(type_width);
+    }
+    widths.push(1400);
+    widths.push(1200);
+
+    for (class_id, members) in by_class {
+        content.push_str(&paragraph(&format!("班级：{class_id}"), true, 24));
+        let mut headers = vec!["学号".to_string(), "姓名".to_string()];
+        if let Some(first) = members.first() {
+            for kind in &first.types {
+                headers.push(format!("{}正确数/题量", kind.label));
+            }
+        }
+        headers.push("正确率".into());
+        headers.push("总分".into());
+        let mut rows = table_row(&headers, &widths, true);
+
+        for student in members {
+            let mut values = vec![student.student_id.clone(), student.name.clone()];
+            for kind in &student.types {
+                values.push(format!("{}/{}", kind.correct, kind.total));
+            }
+            if student.submitted {
+                let total_questions: usize = student.types.iter().map(|t| t.total).sum();
+                let total_correct: usize = student.types.iter().map(|t| t.correct).sum();
+                let rate = if total_questions > 0 {
+                    let pct = ((total_correct as f64 / total_questions as f64) * 1000.0).round()
+                        / 10.0;
+                    format!("{}%", js_number_string(pct))
+                } else {
+                    "0%".into()
+                };
+                let score = student
                     .score
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| "null".into()),
-                js_number_string(student.total_score)
-            )
-        } else {
-            "未提交；总成绩：未提交".to_string()
-        };
-        content.push_str(&paragraph(&format!("提交状态：{status}"), false, 22));
-        let mut rows = table_row(
-            &[
-                "题型".into(),
-                "总题量".into(),
-                "正确数量".into(),
-                "错误数量".into(),
-                "得分".into(),
-            ],
-            &widths,
-            true,
-        );
-        for kind in &student.types {
-            let score = if student.submitted {
-                format!(
-                    "{}/{}",
-                    js_number_string(kind.earned),
-                    js_number_string(kind.maximum)
-                )
+                    .unwrap_or_else(|| "null".into());
+                values.push(rate);
+                values.push(score);
             } else {
-                "未提交".into()
-            };
-            rows.push_str(&table_row(
-                &[
-                    kind.label.clone(),
-                    kind.total.to_string(),
-                    kind.correct.to_string(),
-                    kind.incorrect.to_string(),
-                    score,
-                ],
-                &widths,
-                false,
-            ));
+                values.push("未提交".into());
+                values.push("未提交".into());
+            }
+            rows.push_str(&table_row(&values, &widths, false));
         }
         content.push_str(&table(&rows, &widths));
     }
