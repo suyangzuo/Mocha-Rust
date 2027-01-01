@@ -47,6 +47,8 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blank_answers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<String>,
     pub score: f64,
 }
@@ -91,7 +93,7 @@ static TYPE_MATCHERS: LazyLock<Vec<(TypeDefinition, Vec<Regex>)>> = LazyLock::ne
                 .iter()
                 .map(|alias| {
                     Regex::new(&format!(
-                        r"^(?:[一二三四五六七八九十\d]+[、.．:：]?\s*)?{}(?:\s|$|[（(])",
+                        r"^(?:[一二三四五六七八九十\d]+(?:[、.．]|\s)?\s*)?{}(?:\s|$|[（(])",
                         regex::escape(alias)
                     ))
                     .unwrap()
@@ -101,12 +103,25 @@ static TYPE_MATCHERS: LazyLock<Vec<(TypeDefinition, Vec<Regex>)>> = LazyLock::ne
         })
         .collect()
 });
+static SECTION_SCORE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[（(]\s*(?:单题分值|每题分值|分值)\s*[：:]\s*([^）)]+?)\s*[）)]").unwrap()
+});
 static ANSWER_COMMENT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<!--\s*答案\s*[：:]\s*(.*?)\s*-->").unwrap());
 static SCORE_COMMENT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<!--\s*分值\s*[：:]\s*(.*?)\s*-->").unwrap());
-static KEYWORD_COMMENT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<!--\s*关键词\s*[：:]\s*(.*?)\s*-->").unwrap());
+
+fn section_score(line: &str) -> Result<Option<f64>> {
+    if let Some(captures) = SECTION_SCORE_RE.captures(line) {
+        let raw = captures[1].trim();
+        let value = raw.parse::<f64>().unwrap_or(f64::NAN);
+        if !value.is_finite() || value <= 0.0 {
+            return Err(anyhow!("题型分值无效：{raw}"));
+        }
+        return Ok(Some(value));
+    }
+    Ok(None)
+}
 
 fn detect_type(line: &str) -> Option<TypeDefinition> {
     let clean = HEADING_RE.replace(line, "");
@@ -125,7 +140,6 @@ fn clean_comment_value(line: &str, name: &str) -> Option<String> {
     let re = match name {
         "答案" => &*ANSWER_COMMENT_RE,
         "分值" => &*SCORE_COMMENT_RE,
-        "关键词" => &*KEYWORD_COMMENT_RE,
         _ => return None,
     };
     re.captures(line)
@@ -145,7 +159,12 @@ fn normalize_option(line: &str) -> Option<OptionItem> {
     })
 }
 
-fn make_question(definition: &TypeDefinition, number: usize, first_text: &str) -> Question {
+fn make_question(
+    definition: &TypeDefinition,
+    number: usize,
+    first_text: &str,
+    score: f64,
+) -> Question {
     Question {
         id: format!("{}-{}", definition.key, number),
         question_type: definition.key.clone(),
@@ -155,8 +174,9 @@ fn make_question(definition: &TypeDefinition, number: usize, first_text: &str) -
         options: Vec::new(),
         blank_count: 0,
         answer: None,
+        blank_answers: Vec::new(),
         keywords: Vec::new(),
-        score: 10.0,
+        score,
     }
 }
 
@@ -189,6 +209,43 @@ fn finalize_question(question: &mut Question, raw_lines: &[String]) -> Result<()
             "填空题第 {} 题必须包含配对圆括号或连续下划线",
             question.number
         ));
+    }
+    if question.question_type == "blank" {
+        if question.blank_answers.is_empty() {
+            return Err(anyhow!(
+                "填空题第 {} 题缺少答案注释（每空一行 <!-- 答案：... -->）",
+                question.number
+            ));
+        }
+        if question.blank_answers.len() != question.blank_count {
+            return Err(anyhow!(
+                "填空题第 {} 题有 {} 个空，但有 {} 行答案（每空一行答案）",
+                question.number,
+                question.blank_count,
+                question.blank_answers.len()
+            ));
+        }
+    }
+    if question.question_type == "essay" {
+        if let Some(answer) = &question.answer {
+            question.keywords = PAIR_RE
+                .find_iter(answer)
+                .map(|m| {
+                    let text = m.as_str();
+                    text.trim_start_matches(['（', '('])
+                        .trim_end_matches(['）', ')'])
+                        .trim()
+                        .to_string()
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if question.keywords.is_empty() {
+            return Err(anyhow!(
+                "简答题第 {} 题的答案中需用（）或()标出至少一个关键词",
+                question.number
+            ));
+        }
     }
     if matches!(
         question.question_type.as_str(),
@@ -225,6 +282,7 @@ pub fn parse_paper(markdown: &str) -> Result<Paper> {
     let mut current_question: Option<Question> = None;
     let mut current_extra_lines: Vec<String> = Vec::new();
     let mut current_def: Option<TypeDefinition> = None;
+    let mut current_score: Option<f64> = None;
     let mut list_section = false;
 
     for line in normalized.split('\n') {
@@ -232,7 +290,6 @@ pub fn parse_paper(markdown: &str) -> Result<Paper> {
         let heading = HEADING_RE.is_match(line);
         let top_level_list_type =
             LIST_PREFIX_RE.is_match(line) && !WHITESPACE_PREFIX_RE.is_match(line);
-
         if let Some(def) = type_def.filter(|_| heading || top_level_list_type) {
             if let Some(mut q) = current_question.take() {
                 finalize_question(&mut q, &current_extra_lines)?;
@@ -241,6 +298,7 @@ pub fn parse_paper(markdown: &str) -> Result<Paper> {
                     section.questions.push(q);
                 }
             }
+            current_score = section_score(line)?;
             current_def = Some(def.clone());
             sections.push(Section {
                 key: def.key,
@@ -263,6 +321,7 @@ pub fn parse_paper(markdown: &str) -> Result<Paper> {
                 }
             }
             current_def = None;
+            current_score = None;
             list_section = false;
             continue;
         }
@@ -286,7 +345,12 @@ pub fn parse_paper(markdown: &str) -> Result<Paper> {
                 sections.last_mut().unwrap().questions.push(q);
             }
             let number = sections.last().unwrap().questions.len() + 1;
-            current_question = Some(make_question(current_def.as_ref().unwrap(), number, &first));
+            current_question = Some(make_question(
+                current_def.as_ref().unwrap(),
+                number,
+                &first,
+                current_score.unwrap_or(10.0),
+            ));
             continue;
         }
 
@@ -294,7 +358,11 @@ pub fn parse_paper(markdown: &str) -> Result<Paper> {
             continue;
         };
         if let Some(answer) = clean_comment_value(line, "答案") {
-            question.answer = Some(answer);
+            if question.question_type == "blank" {
+                question.blank_answers.push(answer);
+            } else {
+                question.answer = Some(answer);
+            }
         }
         if let Some(score_text) = clean_comment_value(line, "分值") {
             let value = score_text.parse::<f64>().unwrap_or(f64::NAN);
@@ -305,15 +373,9 @@ pub fn parse_paper(markdown: &str) -> Result<Paper> {
                     question.number
                 ));
             }
-            question.score = value;
-        }
-        if let Some(keywords) = clean_comment_value(line, "关键词") {
-            question.keywords = keywords
-                .split(" - ")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
+            if current_score.is_none() {
+                question.score = value;
+            }
         }
         if COMMENT_ONLY_RE.is_match(line) {
             continue;
@@ -357,6 +419,7 @@ pub fn public_paper(paper: &Paper) -> Paper {
     for section in &mut public.sections {
         for question in &mut section.questions {
             question.answer = None;
+            question.blank_answers.clear();
             question.keywords.clear();
         }
     }

@@ -49,9 +49,25 @@ fn clean_part(part: &str) -> String {
     part.split('|')
         .next()
         .unwrap_or("")
-        .replace(['<', '>', '[', ']'], "")
+        .replace(['[', ']'], "")
         .trim()
         .to_string()
+}
+
+fn node_paper_copy(dir: &Path) -> PathBuf {
+    let converted: Vec<String> = SAMPLE
+        .lines()
+        .map(|line| {
+            if line.contains("<!-- 答案") {
+                line.replace('[', "<").replace(']', ">")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    let path = dir.join("node-paper.md");
+    std::fs::write(&path, converted.join("\n")).unwrap();
+    path
 }
 
 fn correct_answers(paper: &Paper) -> Map<String, Value> {
@@ -67,11 +83,9 @@ fn correct_answers(paper: &Paper) -> Map<String, Value> {
                     .collect(),
             ),
             "blank" => Value::Array(
-                q.answer
-                    .as_deref()
-                    .unwrap_or("")
-                    .split(" - ")
-                    .map(clean_part)
+                q.blank_answers
+                    .iter()
+                    .map(|s| clean_part(s))
                     .map(Value::String)
                     .collect(),
             ),
@@ -195,8 +209,46 @@ fn paper_parser_and_sanitization_match_baseline() {
 }
 
 #[test]
+fn paper_parser_supports_section_score_multiline_blank_and_inline_keywords() {
+    let paper = parse_paper(
+        "## 一.单选题(单题分值:1.5)\n1. 选择一个正确项（ ）。\n A. 甲\n B. 乙\n <!-- 答案：A -->\n\
+         ## 一、判断题(单题分值：0.5)\n1. 这是一个判断题（ ）。\n <!-- 答案：对 -->\n\
+         ## 三.填空题（单题分值：4）\n1. 第一空____，第二空____。\n <!-- 答案：foo -->\n <!-- 答案：bar|baz -->\n\
+         ## 简答题\n1. 简述要点。\n <!-- 答案：要点包括（归档）和(静态|快照)以及（动态[更新]）。 -->\n",
+    )
+    .unwrap();
+    assert_eq!(paper.sections.len(), 4);
+    assert_eq!(paper.sections[0].label, "单选题");
+    assert_eq!(paper.sections[0].questions[0].score, 1.5);
+    assert_eq!(paper.sections[1].questions[0].score, 0.5);
+    let blank = &paper.sections[2].questions[0];
+    assert_eq!(blank.score, 4.0);
+    assert_eq!(blank.blank_answers, vec!["foo", "bar|baz"]);
+    assert_eq!(blank.blank_count, 2);
+    assert_eq!(
+        paper.sections[3].questions[0].keywords,
+        vec!["归档", "静态|快照", "动态[更新]"]
+    );
+    assert_eq!(paper.total_score, 1.5 + 0.5 + 4.0 + 10.0);
+
+    for bad in [
+        "## 单选题（单题分值：0）\n1. 题（ ）\n A. 甲\n B. 乙\n <!-- 答案：A -->",
+        "## 单选题（单题分值：abc）\n1. 题（ ）\n A. 甲\n B. 乙\n <!-- 答案：A -->",
+        "## 单选题（单题分值：-2）\n1. 题（ ）\n A. 甲\n B. 乙\n <!-- 答案：A -->",
+    ] {
+        assert!(parse_paper(bad).is_err(), "应拒绝无效分值：{bad}");
+    }
+    assert!(parse_paper(
+        "## 填空题（单题分值：2）\n1. 第一空____，第二空____。\n <!-- 答案：只有一个 -->"
+    )
+    .is_err());
+    assert!(parse_paper("## 简答题（单题分值：10）\n1. 简述要点。\n <!-- 答案：没有括号关键词 -->")
+        .is_err());
+}
+
+#[test]
 fn grading_rules_match_baseline() {
-    let paper = parse_paper("## 填空题\n1. 执行命令____完成安装，执行命令____更新。\n   <!-- 答案：<->install|<->setup - <->update -->\n   <!-- 分值：4 -->\n## 简答题\n1. 列举两个常见的发行版系列。\n   <!-- 答案：Debian 或 Fedora -->\n   <!-- 关键词：Debian - Fedora -->\n   <!-- 分值：10 -->").unwrap();
+    let paper = parse_paper("## 填空题（单题分值：4）\n1. 执行命令____完成安装，执行命令____更新。\n   <!-- 答案：[-]install|[-]setup -->\n   <!-- 答案：[-]update -->\n## 简答题（单题分值：10）\n1. 列举两个常见的发行版系列。\n   <!-- 答案：（Debian）或（Fedora） -->\n").unwrap();
     let earned_blank = |v: Value| {
         grade_submission(&paper, &Map::from_iter([("blank-1".into(), v)])).details[0].earned
     };
@@ -215,7 +267,7 @@ fn grading_rules_match_baseline() {
         10.0
     );
 
-    let essay = parse_paper("## 简答题\n1. 说明进程查看方式的特点。\n   <!-- 关键词：归档 - 静态|快照 - 动态<更新> - HTTP -->\n   <!-- 分值：10 -->").unwrap();
+    let essay = parse_paper("## 简答题（单题分值：10）\n1. 说明进程查看方式的特点。\n   <!-- 答案：（归档）（静态|快照）（动态[更新]）（HTTP） -->\n").unwrap();
     let ee = |text: &str| {
         grade_submission(&essay, &Map::from_iter([("essay-1".into(), json!([text]))])).details[0]
             .earned
@@ -225,8 +277,45 @@ fn grading_rules_match_baseline() {
     assert_eq!(ee("先归档日志，使用快照方式"), 5.0);
     assert_eq!(ee("只有无关内容"), 0.0);
 
+    let opt = parse_paper("## 填空题（单题分值：2）\n1. 删除文件可执行____。\n <!-- 答案：[-]rm -->\n## 简答题（单题分值：4）\n1. 说明隔离特性。\n <!-- 答案：提供（沙箱[隔离]） -->\n").unwrap();
+    assert_eq!(
+        grade_submission(&opt, &Map::from_iter([("blank-1".into(), json!(["rm"]))])).details[0]
+            .earned,
+        2.0
+    );
+    assert_eq!(
+        grade_submission(&opt, &Map::from_iter([("blank-1".into(), json!(["-rm"]))])).details[0]
+            .earned,
+        2.0
+    );
+    assert_eq!(
+        grade_submission(&opt, &Map::from_iter([("essay-1".into(), json!(["有沙箱"]))])).details[1]
+            .earned,
+        4.0
+    );
+    assert_eq!(
+        grade_submission(&opt, &Map::from_iter([("essay-1".into(), json!(["有沙箱隔离"]))]))
+            .details[1]
+            .earned,
+        4.0
+    );
+    let angle = parse_paper(
+        "## 填空题（单题分值：2）\n1. 填空____。\n <!-- 答案：a<b> -->\n",
+    )
+    .unwrap();
+    assert_eq!(
+        grade_submission(&angle, &Map::from_iter([("blank-1".into(), json!(["ab"]))])).details[0]
+            .earned,
+        0.0
+    );
+    assert_eq!(
+        grade_submission(&angle, &Map::from_iter([("blank-1".into(), json!(["a<b>"]))])).details[0]
+            .earned,
+        2.0
+    );
+
     let multiple = parse_paper(
-        "## 多选题\n1. 选择两个正确选项\n A. 甲\n B. 乙\n <!-- 答案：AB -->\n <!-- 分值：1 -->",
+        "## 多选题（单题分值：1）\n1. 选择两个正确选项\n A. 甲\n B. 乙\n <!-- 答案：AB -->",
     )
     .unwrap();
     assert_eq!(
@@ -573,7 +662,12 @@ async fn server_http_sqlite_docx_and_state_flow_end_to_end() {
 async fn duplicate_login_delete_force_logout_and_profile_sync() {
     let temp = TempDir::new("mocha-duplicates");
     let sample_path = sample_paper_path();
-    let service = ExamService::new(temp.path().join("results"), Some(&sample_path));
+    let service = ExamService::with_state_path(
+        temp.path().join("results"),
+        temp.path().join(".exam-state.json"),
+        Some(&sample_path),
+        None,
+    );
     let rejections: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let saved_rejections = rejections.clone();
     service.set_event_handler(Arc::new(move |event| {
@@ -921,7 +1015,7 @@ async fn node_electron_modules_interoperate_with_rust_server() {
 const fs = require('node:fs');
 const path = require('node:path');
 const { parsePaper, publicPaper, allQuestions } = require(path.join(process.argv[1], 'src/shared/paper-parser.js'));
-const { createSubmissionDatabase, readSubmission, gradeSubmission } = require(path.join(process.argv[1], 'src/shared/exam.js'));
+const { createSubmissionDatabase, gradeSubmission } = require(path.join(process.argv[1], 'src/shared/exam.js'));
 const { httpRequest } = require(path.join(process.argv[1], 'src/shared/lan.js'));
 (async () => {
   const examId = process.argv[2];
@@ -931,7 +1025,7 @@ const { httpRequest } = require(path.join(process.argv[1], 'src/shared/lan.js'))
   const answers = {};
   for (const q of allQuestions(paper)) {
     if (q.type === 'multiple') answers[q.id] = q.answer.split('');
-    else if (q.type === 'blank') answers[q.id] = q.answer.split(' - ').map(s => s.split('|')[0].replace(/[<>\[\]]/g, '').trim());
+    else if (q.type === 'blank') answers[q.id] = q.blankAnswers.map(s => s.split('|')[0].replace(/[<>\[\]]/g, '').trim());
     else if (q.type === 'essay') answers[q.id] = [q.keywords.map(g => g.split('|')[0].replace(/[<>\[\]]/g, '').trim()).join(' ')];
     else answers[q.id] = q.answer;
   }
@@ -946,13 +1040,14 @@ const { httpRequest } = require(path.join(process.argv[1], 'src/shared/lan.js'))
   process.stdout.write(JSON.stringify(result));
 })().catch(e => { console.error(e); process.exit(1); });
 "#;
+    let node_paper = node_paper_copy(temp.path());
     let upload_file = temp.path().join("node-created.sqlite3");
     let out = std::process::Command::new("node")
         .arg("-e")
         .arg(script)
         .arg(&mocha_root)
         .arg(&exam_id)
-        .arg(mocha_root.join("测试试卷.md"))
+        .arg(&node_paper)
         .arg(&upload_file)
         .output()
         .expect("run node interop script");
@@ -964,7 +1059,6 @@ const { httpRequest } = require(path.join(process.argv[1], 'src/shared/lan.js'))
     let value: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(value["finalScore"], 100);
 
-    // Also let Node's readSubmission read the Rust server-graded result database.
     let stored = temp
         .path()
         .join("results/2401/2401-跨端考生-08-node-candidate.sqlite3");
@@ -983,7 +1077,7 @@ console.log('ok');
         .arg(verify_script)
         .arg(&mocha_root)
         .arg(&stored)
-        .arg(mocha_root.join("测试试卷.md"))
+        .arg(&node_paper)
         .output()
         .unwrap();
     assert!(
@@ -1024,12 +1118,13 @@ const { ExamService } = require(path.join(process.argv[1], 'src/server/service.j
   process.on('SIGINT', shutdown);
 })().catch(e => { console.error(e); process.exit(1); });
 "#;
+    let node_paper = node_paper_copy(temp.path());
     let mut child = std::process::Command::new("node")
         .arg("-e")
         .arg(script)
         .arg(&mocha_root)
         .arg(temp.path().join("results"))
-        .arg(mocha_root.join("测试试卷.md"))
+        .arg(&node_paper)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

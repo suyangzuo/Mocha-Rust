@@ -83,7 +83,7 @@ pub fn js_number_string(value: f64) -> String {
 
 static SPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 static OPTIONAL_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(<[^<>]*>|\[[^\[\]]*\])").unwrap());
+    LazyLock::new(|| Regex::new(r"\[[^\[\]]*\]").unwrap());
 
 fn value_to_js_string(value: Option<&Value>) -> String {
     match value {
@@ -207,13 +207,12 @@ pub fn grade_question(question: &Question, answer: Option<&Value>) -> f64 {
             }
         }
         "blank" => {
-            let expected: Vec<&str> = question
-                .answer
-                .as_deref()
-                .unwrap_or("")
-                .split(" - ")
-                .map(str::trim)
-                .collect();
+            let lines: Vec<&str> = if !question.blank_answers.is_empty() {
+                question.blank_answers.iter().map(String::as_str).collect()
+            } else {
+                question.answer.as_deref().unwrap_or("").lines().collect()
+            };
+            let expected: Vec<&str> = lines.into_iter().map(str::trim).collect();
             let actual = values(answer);
             let correct = expected
                 .iter()

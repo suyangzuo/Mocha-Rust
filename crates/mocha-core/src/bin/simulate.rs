@@ -99,32 +99,37 @@ fn answers_for(student: &SimStudent, questions: &[&Question]) -> Map<String, Val
                     )
                 }
             }
-            "blank" => Value::Array(
-                question
-                    .answer
-                    .as_deref()
-                    .unwrap_or("")
-                    .split(" - ")
-                    .enumerate()
-                    .map(|(blank_index, answer)| {
-                        if random_value(student.index, question_index, blank_index as u32 + 1) % 2
-                            == 0
-                        {
-                            Value::String(
-                                answer
-                                    .split('|')
-                                    .next()
-                                    .unwrap_or("")
-                                    .replace(['<', '>', '[', ']'], "")
-                                    .trim()
-                                    .to_string(),
-                            )
-                        } else {
-                            Value::String(format!("错误答案{}", blank_index + 1))
-                        }
-                    })
-                    .collect(),
-            ),
+            "blank" => {
+                let blanks: Vec<&str> = if !question.blank_answers.is_empty() {
+                    question.blank_answers.iter().map(String::as_str).collect()
+                } else {
+                    question.answer.as_deref().unwrap_or("").lines().collect()
+                };
+                Value::Array(
+                    blanks
+                        .into_iter()
+                        .enumerate()
+                        .map(|(blank_index, answer)| {
+                            if random_value(student.index, question_index, blank_index as u32 + 1)
+                                % 2
+                                == 0
+                            {
+                                Value::String(
+                                    answer
+                                        .split('|')
+                                        .next()
+                                        .unwrap_or("")
+                                        .replace(['[', ']'], "")
+                                        .trim()
+                                        .to_string(),
+                                )
+                            } else {
+                                Value::String(format!("错误答案{}", blank_index + 1))
+                            }
+                        })
+                        .collect(),
+                )
+            }
             _ => Value::Array(
                 (0..question.blank_count)
                     .map(|blank_index| {
@@ -139,7 +144,7 @@ fn answers_for(student: &SimStudent, questions: &[&Question]) -> Map<String, Val
                                         g.split('|')
                                             .next()
                                             .unwrap_or("")
-                                            .replace(['<', '>', '[', ']'], "")
+                                            .replace(['[', ']'], "")
                                             .trim()
                                             .to_string()
                                     })
