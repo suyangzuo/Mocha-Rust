@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "mocha-client"
-version = "1.1.8"
+version = "1.2.0"
 dependencies = [
  "mocha-core",
  "mocha-shell",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "mocha-core"
-version = "1.1.8"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "mocha-portable-client"
-version = "1.1.8"
+version = "1.2.0"
 dependencies = [
  "tauri-winres",
  "windows-sys 0.61.2",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "mocha-portable-server"
-version = "1.1.8"
+version = "1.2.0"
 dependencies = [
  "tauri-winres",
  "windows-sys 0.61.2",
@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "mocha-server"
-version = "1.1.8"
+version = "1.2.0"
 dependencies = [
  "dirs 6.0.0",
  "mocha-core",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "mocha-shell"
-version = "1.1.8"
+version = "1.2.0"
 dependencies = [
  "dirs 6.0.0",
  "mocha-core",
