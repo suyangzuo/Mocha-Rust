@@ -3,7 +3,7 @@ const sortLabels = { studentId: '学号', score: '成绩', progress: '答题进�
 const filterLabels = { online: '在线', loggedIn: '登录', submitted: '提交' };
 const connectionOnlyGroup = 'connection-only';
 const classViewStates = new Map();
-const dashboardUrl = 'http://127.0.0.1:41731/api/dashboard';
+let dashboardUrl = null;
 let refreshing = false;
 let currentView = localStorage.getItem('server-student-view') === 'grid' ? 'grid' : 'list';
 let latestStudents = [];
@@ -441,6 +441,11 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
+    if (!dashboardUrl) {
+      const initial = await window.serverApi.dashboard();
+      if (!initial || !initial.httpPort) throw new Error('无法获取服务端端口');
+      dashboardUrl = `http://127.0.0.1:${initial.httpPort}/api/dashboard`;
+    }
     const response = await fetch(dashboardUrl, { cache: 'no-store' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
@@ -594,13 +599,47 @@ document.getElementById('export-grades').addEventListener('click', async () => {
   button.disabled = true;
   try {
     const result = await window.serverApi.exportGrades();
-    toast(`已导出 ${result.classFiles.length} 个班级的成绩及质量分析文档：${result.directory}`);
+    toast(`已导出成绩质量分析文档：${result.directory}`);
   } catch (error) {
     toast(`成绩导出失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
   } finally {
     button.disabled = !currentPaperReady;
   }
 });
+const closeExamModal = document.getElementById('close-exam-modal');
+let closeExamFocus = null;
+
+function closeCloseExamModal() {
+  if (closeExamModal.classList.contains('hidden')) return;
+  closeExamModal.classList.add('hidden');
+  document.querySelector('.app-shell').inert = false;
+  document.querySelector('.titlebar').inert = false;
+  closeExamFocus?.focus();
+}
+
+function openCloseExamModal() {
+  if (!closeExamModal.classList.contains('hidden')) return;
+  closeExamFocus = document.activeElement;
+  closeExamModal.classList.remove('hidden');
+  document.querySelector('.app-shell').inert = true;
+  document.querySelector('.titlebar').inert = true;
+  document.getElementById('cancel-close-exam').focus();
+}
+
+document.addEventListener('click', (event) => {
+  if (!currentPaperReady) return;
+  const closeButton = event.target.closest?.('[data-window-action="close"]');
+  if (!closeButton) return;
+  event.preventDefault();
+  event.stopPropagation();
+  openCloseExamModal();
+}, true);
+
+document.getElementById('cancel-close-exam').addEventListener('click', closeCloseExamModal);
+document.getElementById('confirm-close-exam').addEventListener('click', () => {
+  window.desktop.window('close');
+});
+
 const resetModal = document.getElementById('reset-modal');
 let resetFocus = null;
 
@@ -983,7 +1022,7 @@ function renderMessageCenter() {
 }
 
 window.serverApi.onLoginRejected((details) => {
-  showProfileNotification('已拒绝重复登录', details);
+  showProfileNotification('已拒绝重复登录。', details);
 });
 
 document.getElementById('messages').addEventListener('click', () => {
@@ -1152,13 +1191,14 @@ window.serverApi.startupState().then((state) => {
 }).catch(() => {});
 document.addEventListener('keydown', (event) => {
   const messagesModal = document.getElementById('messages-modal');
-  const activeModal = [deleteModal, deleteStudentModal, profileEditModal, resetModal, settingsModal, messagesModal, startupRecoveryModal].find(modal => !modal.classList.contains('hidden'));
+  const activeModal = [deleteModal, deleteStudentModal, profileEditModal, resetModal, settingsModal, messagesModal, closeExamModal, startupRecoveryModal].find(modal => !modal.classList.contains('hidden'));
   if (!activeModal) return;
-  if ([resetModal, deleteModal, deleteStudentModal, profileEditModal, settingsModal, messagesModal].includes(activeModal) && event.key === 'Escape') {
+  if ([resetModal, deleteModal, deleteStudentModal, profileEditModal, settingsModal, messagesModal, closeExamModal].includes(activeModal) && event.key === 'Escape') {
     event.preventDefault();
     if (activeModal === messagesModal) document.getElementById('close-messages-modal').click();
     else if (activeModal === settingsModal) closeSettingsModal();
     else if (activeModal === resetModal) closeResetModal();
+    else if (activeModal === closeExamModal) closeCloseExamModal();
     else if (activeModal === deleteStudentModal) closeDeleteStudentModal();
     else if (activeModal === profileEditModal) dismissProfileEditModal();
     else closeDeleteModal();

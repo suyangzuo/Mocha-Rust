@@ -1,7 +1,7 @@
 use crate::exam::{create_submission_database, student_from_json};
 use crate::lan::{
-    bind_udp_socket, broadcast_targets, get_local_lan_ip, http_request_json, http_request_raw,
-    parse_protocol_message, CLIENT_UDP_PORT, SERVER_UDP_PORT,
+    bind_udp_socket, broadcast_targets, get_local_lan_ip, http_request_json_on, http_request_raw_on,
+    parse_protocol_message, HTTP_PORT, CLIENT_UDP_PORT, SERVER_UDP_PORT,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -20,8 +20,9 @@ pub struct ClientEvent {
 
 struct ClientState {
     active_host: Option<String>,
+    active_port: u16,
     connected: bool,
-    candidates: Vec<String>,
+    candidates: Vec<(String, u16)>,
     student: Option<Value>,
     student_version: u64,
     paper: Option<Value>,
@@ -62,8 +63,9 @@ impl ClientService {
                 client_id: Uuid::new_v4().to_string(),
                 state: Mutex::new(ClientState {
                     active_host: None,
+                    active_port: HTTP_PORT,
                     connected: false,
-                    candidates: vec!["127.0.0.1".to_string()],
+                    candidates: vec![("127.0.0.1".to_string(), HTTP_PORT)],
                     student: None,
                     student_version: 0,
                     paper: None,
@@ -108,9 +110,22 @@ impl ClientService {
                             if matches!(kind, "server" | "scan") {
                                 if let Some(inner) = weak_inner.upgrade() {
                                     let address = remote.ip().to_canonical().to_string();
+                                    let port = message
+                                        .get("httpPort")
+                                        .and_then(Value::as_u64)
+                                        .filter(|p| *p > 0 && *p <= u16::MAX as u64)
+                                        .map(|p| p as u16)
+                                        .unwrap_or(HTTP_PORT);
                                     let mut state = inner.state.lock();
-                                    if !state.candidates.contains(&address) {
-                                        state.candidates.push(address);
+                                    if let Some(entry) =
+                                        state.candidates.iter_mut().find(|(h, _)| h == &address)
+                                    {
+                                        entry.1 = port;
+                                    } else {
+                                        state.candidates.push((address.clone(), port));
+                                    }
+                                    if state.active_host.as_deref() == Some(address.as_str()) {
+                                        state.active_port = port;
                                     }
                                 }
                             }
@@ -148,7 +163,7 @@ impl ClientService {
 
     pub fn connection(&self) -> Value {
         let state = self.inner.state.lock();
-        json!({"connected": state.connected, "host": state.active_host})
+        json!({"connected": state.connected, "host": state.active_host, "httpPort": state.active_port})
     }
 
     pub async fn check_connection(&self) {
@@ -156,7 +171,7 @@ impl ClientService {
             return;
         }
         let _reset = FlagReset(&self.inner.connecting);
-        let (active_host, candidates, current_exam_id) = {
+        let (active, candidates, current_exam_id) = {
             let state = self.inner.state.lock();
             let exam = state
                 .paper
@@ -164,21 +179,26 @@ impl ClientService {
                 .and_then(|p| p.get("examId"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            (state.active_host.clone(), state.candidates.clone(), exam)
+            (
+                state.active_host.clone().map(|h| (h, state.active_port)),
+                state.candidates.clone(),
+                exam,
+            )
         };
-        let mut hosts = Vec::new();
-        if let Some(host) = active_host.filter(|s| !s.is_empty()) {
-            hosts.push(host);
+        let mut hosts: Vec<(String, u16)> = Vec::new();
+        if let Some(entry) = active.filter(|(s, _)| !s.is_empty()) {
+            hosts.push(entry);
         }
         for candidate in candidates {
             if !hosts.contains(&candidate) {
                 hosts.push(candidate);
             }
         }
-        let mut found_host = None;
+        let mut found_server = None;
         let mut reset_exam = false;
-        for host in hosts {
-            if let Ok(health) = http_request_json(&host, "/api/health", "GET", None, &[], 350).await
+        for (host, port) in hosts {
+            if let Ok(health) =
+                http_request_json_on(&host, port, "/api/health", "GET", None, &[], 350).await
             {
                 let health_exam = health.get("examId").and_then(Value::as_str).unwrap_or("");
                 if current_exam_id
@@ -188,13 +208,14 @@ impl ClientService {
                 {
                     reset_exam = true;
                 }
-                found_host = Some(host);
+                found_server = Some((host, port));
                 break;
             }
         }
-        if let Some(host) = &found_host {
+        if let Some((host, port)) = &found_server {
             let mut state = self.inner.state.lock();
             state.active_host = Some(host.clone());
+            state.active_port = *port;
             state.connected = true;
             if reset_exam {
                 state.paper = None;
@@ -211,6 +232,7 @@ impl ClientService {
             let mut state = self.inner.state.lock();
             state.connected = false;
             state.active_host = None;
+            state.active_port = HTTP_PORT;
         }
         self.emit("client:connection", self.connection());
     }
@@ -219,7 +241,7 @@ impl ClientService {
         if self.inner.force_logout_pending.load(Ordering::SeqCst) {
             return;
         }
-        let (host, student, version, progress, submitted, exam_id, lan_ip) = {
+        let (host, port, student, version, progress, submitted, exam_id, lan_ip) = {
             let state = self.inner.state.lock();
             if !state.connected {
                 return;
@@ -229,6 +251,7 @@ impl ClientService {
             };
             (
                 host,
+                state.active_port,
                 state.student.clone(),
                 state.student_version,
                 state.progress.clone(),
@@ -265,13 +288,21 @@ impl ClientService {
             json!({"clientId": self.inner.client_id, "lanIp": lan_ip})
         };
         let Ok(result) =
-            http_request_json(&host, "/api/heartbeat", "POST", Some(&payload), &[], 1200).await
+            http_request_json_on(&host, port, "/api/heartbeat", "POST", Some(&payload), &[], 1200).await
         else {
             return;
         };
         if result.get("forceLogout").map(js_truthy).unwrap_or(false) {
             self.handle_forced_logout(&result).await;
             return;
+        }
+        if result.get("submitted").and_then(Value::as_bool) == Some(true) {
+            let mut state = self.inner.state.lock();
+            if !state.submitted {
+                state.submitted = true;
+                drop(state);
+                self.emit("client:submitted", Value::Null);
+            }
         }
         let Some(updated_student) = result.get("student").filter(|s| s.is_object()).cloned() else {
             return;
@@ -328,19 +359,20 @@ impl ClientService {
             state.progress = json!({});
             state.submitted = false;
         }
-        let (connected, host, exam_id) = {
+        let (connected, host, port, exam_id) = {
             let state = self.inner.state.lock();
             let info_exam = info
                 .get("examId")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            (state.connected, state.active_host.clone(), info_exam)
+            (state.connected, state.active_host.clone(), state.active_port, info_exam)
         };
         if connected {
             if let (Some(host), false) = (host, exam_id.is_empty()) {
-                let _ = http_request_json(
+                let _ = http_request_json_on(
                     &host,
+                    port,
                     "/api/logout",
                     "POST",
                     Some(&json!({"clientId": self.inner.client_id, "examId": exam_id})),
@@ -437,23 +469,26 @@ impl ClientService {
     }
 
     pub async fn paper(&self) -> Result<Value, String> {
-        let host = {
+        let (host, port) = {
             let state = self.inner.state.lock();
             if !state.connected {
                 return Err("尚未连接服务端".to_string());
             }
-            state
-                .active_host
-                .clone()
-                .ok_or_else(|| "尚未连接服务端".to_string())?
+            (
+                state
+                    .active_host
+                    .clone()
+                    .ok_or_else(|| "尚未连接服务端".to_string())?,
+                state.active_port,
+            )
         };
-        let paper = http_request_json(&host, "/api/paper", "GET", None, &[], 1200).await?;
+        let paper = http_request_json_on(&host, port, "/api/paper", "GET", None, &[], 1200).await?;
         self.inner.state.lock().paper = Some(paper.clone());
         Ok(paper)
     }
 
     pub async fn submission_status(&self, value: &Value) -> Result<Value, String> {
-        let (host, paper) = {
+        let (host, port, paper) = {
             let state = self.inner.state.lock();
             let Some(host) = state.active_host.clone().filter(|_| state.connected) else {
                 return Ok(json!({"submitted": false}));
@@ -461,7 +496,7 @@ impl ClientService {
             let Some(paper) = state.paper.clone() else {
                 return Ok(json!({"submitted": false}));
             };
-            (host, paper)
+            (host, state.active_port, paper)
         };
         let mut candidate = Self::normalize_student(value);
         let exam_id = paper.get("examId").and_then(Value::as_str).unwrap_or("");
@@ -473,8 +508,9 @@ impl ClientService {
         if candidate_id.is_none() {
             return Ok(json!({"submitted": false}));
         }
-        http_request_json(
+        http_request_json_on(
             &host,
+            port,
             "/api/submission-status",
             "POST",
             Some(&json!({"student": candidate, "examId": exam_id})),
@@ -485,7 +521,7 @@ impl ClientService {
     }
 
     pub async fn identity_check(&self, value: &Value) -> Result<Value, String> {
-        let (host, exam_id) = self
+        let (host, port, exam_id) = self
             .connected_exam()
             .map_err(|_| "服务端连接已断开".to_string())?;
         let mut candidate = Self::normalize_student(value);
@@ -493,18 +529,19 @@ impl ClientService {
             .candidate_session(&candidate, &exam_id, false)
             .map(Value::String)
             .unwrap_or(Value::Null);
-        http_request_json(
+        http_request_json_on(
             &host,
+            port,
             "/api/identity-check",
             "POST",
-            Some(&json!({"student": candidate, "examId": exam_id})),
+            Some(&json!({"student": candidate, "examId": exam_id, "clientId": self.inner.client_id, "lanIp": get_local_lan_ip()})),
             &[],
             1200,
         )
         .await
     }
 
-    fn connected_exam(&self) -> Result<(String, String), ()> {
+    fn connected_exam(&self) -> Result<(String, u16, String), ()> {
         let state = self.inner.state.lock();
         if !state.connected {
             return Err(());
@@ -519,11 +556,11 @@ impl ClientService {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        Ok((host, exam_id))
+        Ok((host, state.active_port, exam_id))
     }
 
     pub async fn login(&self, value: &Value) -> Result<Value, String> {
-        let (host, exam_id) = self
+        let (host, port, exam_id) = self
             .connected_exam()
             .map_err(|_| "服务端连接已断开".to_string())?;
         let paper = self
@@ -557,7 +594,7 @@ impl ClientService {
             "confirmDuplicate": confirm,
         });
         let result =
-            http_request_json(&host, "/api/login", "POST", Some(&payload), &[], 1200).await?;
+            http_request_json_on(&host, port, "/api/login", "POST", Some(&payload), &[], 1200).await?;
         let version = result
             .get("studentVersion")
             .and_then(Value::as_u64)
@@ -585,7 +622,7 @@ impl ClientService {
     pub async fn logout(&self) {
         let (host, session) = {
             let mut state = self.inner.state.lock();
-            let host = state.active_host.clone();
+            let host = state.active_host.clone().map(|h| (h, state.active_port));
             let session = json!({
                 "clientId": self.inner.client_id,
                 "student": state.student.clone(),
@@ -599,18 +636,19 @@ impl ClientService {
             state.submitted = false;
             (if connected { host } else { None }, session)
         };
-        if let Some(host) = host {
+        if let Some((host, port)) = host {
             let valid = session.get("student").map(js_truthy).unwrap_or(false)
                 && session.get("examId").map(js_truthy).unwrap_or(false);
             if valid {
-                let _ = http_request_json(&host, "/api/logout", "POST", Some(&session), &[], 1000)
-                    .await;
+                let _ =
+                    http_request_json_on(&host, port, "/api/logout", "POST", Some(&session), &[], 1000)
+                        .await;
             }
         }
     }
 
     pub async fn submit(&self, answers: &Map<String, Value>) -> Result<Value, String> {
-        let (host, student, paper) = {
+        let (host, port, student, paper) = {
             let state = self.inner.state.lock();
             if !state.connected {
                 return Err("考试状态无效，请重新连接".to_string());
@@ -624,7 +662,7 @@ impl ClientService {
             if state.submitted {
                 return Err("试卷已经提交".to_string());
             }
-            (host, student, paper)
+            (host, state.active_port, student, paper)
         };
         let candidate_id = student
             .get("candidateId")
@@ -696,8 +734,9 @@ impl ClientService {
             ("X-Exam-Id".to_string(), exam_id),
             ("X-Candidate-Id".to_string(), candidate_id),
         ];
-        match http_request_raw(
+        match http_request_raw_on(
             &host,
+            port,
             &format!("/api/results/{class_id}"),
             "PUT",
             &headers,

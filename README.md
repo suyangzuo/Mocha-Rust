@@ -38,6 +38,7 @@ scripts/                 # 构建、开发运行、测试与 windres 路径包�
 - 外层便携 EXE 内嵌内层 Rust GUI 可执行文件和 GNU 下动态链接所需的 `WebView2Loader.dll`。
 - 双击外层 EXE 后释放到固定缓存目录 `%TEMP%\MochaExamPortable\mocha-portable-client\` 或 `mocha-portable-server\`（无 PID，路径固定；构建哈希与文件大小一致时直接复用缓存不重复写入，退出后不删除缓存目录）。固定路径可避免 Windows 防火墙因路径变化反复弹窗。
 - 外层通过 `PORTABLE_EXECUTABLE_DIR` 把自身所在目录传给服务端，所以 `results\` 按需生成在双击的那个 EXE 旁边，而不是缓存目录。
+- 服务端与客户端各自只允许运行一个实例（使用官方 `tauri-plugin-single-instance` 插件，按各自应用 `identifier` 区分互斥锁，互不影响，可同时各开一个）；重复启动时会恢复并聚焦已有窗口并立即退出新实例。
 - Windows 自带的 Microsoft Edge WebView2 Runtime 由系统提供（Windows 10/11 通常已预装）；如精简系统缺少该运行时，需先安装 WebView2 Runtime。
 
 ## 环境要求

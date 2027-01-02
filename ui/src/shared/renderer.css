@@ -13,7 +13,7 @@
   --accent-soft: rgba(39, 111, 229, .19);
   --success: #35c58a;
   --success-soft: rgba(53, 197, 138, .12);
-  --danger: #f07078;
+  --danger: #b0232c;
   --shadow: 0 20px 60px rgba(0, 0, 0, .25);
 }
 :root[data-theme="light"] {

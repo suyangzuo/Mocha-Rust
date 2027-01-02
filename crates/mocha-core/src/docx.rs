@@ -156,31 +156,6 @@ fn create_docx(content: &str) -> Vec<u8> {
     ])
 }
 
-pub fn create_grades_docx(students: &[ExportStudent]) -> Vec<u8> {
-    let widths = [2400, 4000, 2400];
-    let mut rows = table_row(
-        &["学号".into(), "姓名".into(), "成绩".into()],
-        &widths,
-        true,
-    );
-    for student in students {
-        let score = if student.submitted {
-            student
-                .score
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "null".into())
-        } else {
-            "未提交".into()
-        };
-        rows.push_str(&table_row(
-            &[student.student_id.clone(), student.name.clone(), score],
-            &widths,
-            false,
-        ));
-    }
-    create_docx(&table(&rows, &widths))
-}
-
 pub fn create_quality_analysis_docx(subject: &str, students: &[ExportStudent]) -> Vec<u8> {
     let prompt = "根据本文档的\"考试成绩详情\"，帮我生成这次考试的质量分析，共分4个模块：试题评析、答题分析、分析结论、改进措施；每个模块50-100个字";
     let mut content = String::new();

@@ -110,7 +110,19 @@ pub async fn http_request_raw(
     body: Option<Vec<u8>>,
     timeout_ms: u64,
 ) -> Result<Vec<u8>, String> {
-    let url = format!("http://{host}:{HTTP_PORT}{path}");
+    http_request_raw_on(host, HTTP_PORT, path, method, headers, body, timeout_ms).await
+}
+
+pub async fn http_request_raw_on(
+    host: &str,
+    port: u16,
+    path: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: Option<Vec<u8>>,
+    timeout_ms: u64,
+) -> Result<Vec<u8>, String> {
+    let url = format!("http://{host}:{port}{path}");
     let client = http_client();
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
     let mut request = client
@@ -151,6 +163,18 @@ pub async fn http_request_json(
     extra_headers: &[(String, String)],
     timeout_ms: u64,
 ) -> Result<Value, String> {
+    http_request_json_on(host, HTTP_PORT, path, method, body, extra_headers, timeout_ms).await
+}
+
+pub async fn http_request_json_on(
+    host: &str,
+    port: u16,
+    path: &str,
+    method: &str,
+    body: Option<&Value>,
+    extra_headers: &[(String, String)],
+    timeout_ms: u64,
+) -> Result<Value, String> {
     let mut headers = Vec::new();
     let body_bytes = if let Some(value) = body {
         headers.push(("Content-Type".to_string(), "application/json".to_string()));
@@ -159,7 +183,8 @@ pub async fn http_request_json(
         None
     };
     headers.extend(extra_headers.iter().cloned());
-    let bytes = http_request_raw(host, path, method, &headers, body_bytes, timeout_ms).await?;
+    let bytes =
+        http_request_raw_on(host, port, path, method, &headers, body_bytes, timeout_ms).await?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }

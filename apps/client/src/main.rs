@@ -4,7 +4,10 @@ use mocha_core::client::ClientService;
 use mocha_shell::{create_main_window, user_data_dir};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+struct CloseAllow(AtomicBool);
 
 #[tauri::command]
 fn client_connection(state: State<'_, ClientService>) -> Value {
@@ -58,7 +61,12 @@ async fn client_logout(state: State<'_, ClientService>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn client_exit(app: AppHandle, state: State<'_, ClientService>) -> Result<(), String> {
+async fn client_exit(
+    app: AppHandle,
+    state: State<'_, ClientService>,
+    close_allow: State<'_, CloseAllow>,
+) -> Result<(), String> {
+    close_allow.0.store(true, Ordering::SeqCst);
     state.logout().await;
     app.exit(0);
     Ok(())
@@ -76,6 +84,27 @@ fn toggle_devtools(window: tauri::WebviewWindow) {
 
 fn main() {
     tauri::Builder::default()
+        .manage(CloseAllow(AtomicBool::new(false)))
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let allow = window
+                    .app_handle()
+                    .state::<CloseAllow>()
+                    .0
+                    .load(Ordering::SeqCst);
+                if !allow {
+                    api.prevent_close();
+                    let _ = window.app_handle().emit("client:close-requested", ());
+                }
+            }
+        })
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             let client = ClientService::new(user_data_dir("LanExamClient"));
             tauri::async_runtime::block_on(client.start());
@@ -114,7 +143,9 @@ fn main() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(client) = app.try_state::<ClientService>() {
-                    client.close();
+                    let service: &ClientService = &client;
+                    tauri::async_runtime::block_on(service.logout());
+                    service.close();
                 }
             }
         });

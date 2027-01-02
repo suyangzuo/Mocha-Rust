@@ -1,4 +1,4 @@
-use crate::docx::{create_grades_docx, create_quality_analysis_docx, ExportStudent, ExportType};
+use crate::docx::{create_quality_analysis_docx, ExportStudent, ExportType};
 use crate::exam::{
     grade_submission, now_iso, read_submission, save_grades, update_submission_student,
     GradingResult, Student,
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -154,6 +155,7 @@ struct ServerInner {
     event_handler: Mutex<Option<EventHandler>>,
     save_tx: Sender<()>,
     stop_tx: watch::Sender<bool>,
+    http_port: AtomicU16,
 }
 
 impl Drop for ServerInner {
@@ -183,7 +185,20 @@ impl ServerInner {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(text) = serde_json::to_string(&snapshot) {
-            if std::fs::write(&self.state_path, text).is_ok() {
+            let file_name = self
+                .state_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "exam-state.json".to_string());
+            let tmp_path = self
+                .state_path
+                .with_file_name(format!("{file_name}.tmp"));
+            if std::fs::write(&tmp_path, &text).is_ok() {
+                set_hidden_attribute(&tmp_path);
+                if std::fs::rename(&tmp_path, &self.state_path).is_err() {
+                    let _ = std::fs::write(&self.state_path, &text);
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
                 set_hidden_attribute(&self.state_path);
             }
         }
@@ -290,31 +305,33 @@ impl ExamService {
             event_handler: Mutex::new(handler),
             save_tx,
             stop_tx,
+            http_port: AtomicU16::new(HTTP_PORT),
         });
         let weak_state = Arc::downgrade(&inner);
         std::thread::Builder::new()
             .name("mocha-state-saver".into())
             .spawn(move || {
                 let mut dirty = false;
+                let mut last_flush = std::time::Instant::now();
                 loop {
-                    match save_rx.recv_timeout(Duration::from_millis(250)) {
+                    match save_rx.recv_timeout(Duration::from_millis(100)) {
                         Ok(()) => dirty = true,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            if dirty {
-                                if let Some(inner) = weak_state.upgrade() {
-                                    inner.save_state_now();
-                                } else {
-                                    break;
-                                }
-                                dirty = false;
-                            }
-                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             if let Some(inner) = weak_state.upgrade() {
                                 inner.save_state_now();
                             }
                             break;
                         }
+                    }
+                    if dirty && last_flush.elapsed() >= Duration::from_millis(500) {
+                        if let Some(inner) = weak_state.upgrade() {
+                            inner.save_state_now();
+                        } else {
+                            break;
+                        }
+                        dirty = false;
+                        last_flush = std::time::Instant::now();
                     }
                 }
             })
@@ -401,7 +418,126 @@ impl ExamService {
                 Some(state.paper_file_name.clone())
             }
         };
-        self.load_paper(saved_paper, false, name.as_deref())
+        let value = self.load_paper(saved_paper, false, name.as_deref())?;
+        self.recover_submitted_from_disk();
+        Ok(value)
+    }
+
+    fn recover_submitted_from_disk(&self) {
+        let (exam_id, paper, results_dir) = {
+            let state = self.inner.state.lock();
+            let Some(paper) = state.paper.clone() else { return };
+            if state.exam_id.is_empty() {
+                return;
+            }
+            (
+                state.exam_id.clone(),
+                paper,
+                self.inner.results_dir.clone(),
+            )
+        };
+        let Ok(class_dirs) = std::fs::read_dir(&results_dir) else {
+            return;
+        };
+        let mut submissions = Vec::new();
+        for class_entry in class_dirs.flatten() {
+            let class_path = class_entry.path();
+            if !class_path.is_dir() {
+                continue;
+            }
+            let Ok(files) = std::fs::read_dir(&class_path) else {
+                continue;
+            };
+            for file_entry in files.flatten() {
+                let path = file_entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("sqlite3") {
+                    continue;
+                }
+                if path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().starts_with('.'))
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                let Ok(submission) = read_submission(&path) else {
+                    continue;
+                };
+                if submission.exam_id == exam_id
+                    && !submission.student.candidate_id.is_empty()
+                    && submission.student.class_id.len() == 4
+                    && submission.student.class_id.chars().all(|c| c.is_ascii_digit())
+                {
+                    submissions.push(submission);
+                }
+            }
+        }
+        if submissions.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        {
+            let mut state = self.inner.state.lock();
+            if state.exam_id != exam_id || state.paper.is_none() {
+                return;
+            }
+            for submission in submissions {
+                let cid = submission.student.candidate_id.clone();
+                let sid = submission.student.student_id;
+                let student_id = if sid.len() == 1 {
+                    format!("0{sid}")
+                } else {
+                    sid
+                };
+                let grading = grade_submission(&paper, &submission.answers);
+                let student_value = json!({
+                    "classId": submission.student.class_id,
+                    "name": submission.student.name,
+                    "studentId": student_id,
+                    "candidateId": cid,
+                    "ip": submission.student.ip,
+                });
+                let existing_key = state
+                    .clients
+                    .iter()
+                    .find(|(_, c)| c.candidate_id.as_deref() == Some(cid.as_str()))
+                    .map(|(k, _)| k.clone());
+                if let Some(key) = existing_key {
+                    if let Some(record) = state.clients.get_mut(&key) {
+                        if !record.submitted {
+                            record.submitted = true;
+                            record.score = Some(grading.final_score);
+                            record.grading = Some(grading);
+                            record.submitted_at = Some(now_iso());
+                            record.progress = payload_progress(&paper);
+                            changed = true;
+                        }
+                    }
+                } else {
+                    let record_key = format!("recovered:{cid}");
+                    if state.clients.contains_key(&record_key) {
+                        continue;
+                    }
+                    let mut record = ClientRecord::fresh(&record_key);
+                    record.candidate_id = Some(cid);
+                    record.student = Some(student_value);
+                    record.logged_in = Some(false);
+                    record.submitted = true;
+                    record.score = Some(grading.final_score);
+                    record.grading = Some(grading);
+                    record.submitted_at = Some(now_iso());
+                    record.progress = payload_progress(&paper);
+                    record.login_order = Some(state.next_login_order);
+                    state.next_login_order += 1;
+                    state.clients.insert(record_key, record);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_state();
+            self.inner.emit(ServerEvent::Change);
+        }
     }
 
     pub fn reset_exam(&self) -> Result<()> {
@@ -616,7 +752,7 @@ impl ExamService {
             "examId": exam_id,
             "serverTime": now_iso(),
             "addresses": addresses,
-            "httpPort": HTTP_PORT,
+            "httpPort": self.http_port(),
             "paperReady": has_paper,
             "paperName": paper_file_name,
             "paperSubject": paper_subject,
@@ -744,42 +880,15 @@ impl ExamService {
                 types,
             });
         }
-        let mut classes: Vec<String> = Vec::new();
-        for student in &students {
-            if !classes.contains(&student.class_id) {
-                classes.push(student.class_id.clone());
-            }
-        }
-        let mut class_files = Vec::new();
-        for class_id in &classes {
-            let members: Vec<ExportStudent> = students
-                .iter()
-                .filter(|s| &s.class_id == class_id)
-                .cloned()
-                .collect();
-            let path = directory.join(format!("{class_id}班成绩概览.docx"));
-            std::fs::write(&path, create_grades_docx(&members))?;
-            class_files.push(path);
-        }
         let subject = self.inner.state.lock().paper_subject.clone();
         let analysis_path = directory.join("质量分析提示词与参考数据.docx");
         std::fs::write(
             &analysis_path,
             create_quality_analysis_docx(&subject, &students),
         )?;
-        let all_files: Vec<Value> = class_files
-            .iter()
-            .chain(std::iter::once(&analysis_path))
-            .map(|p| Value::String(p.to_string_lossy().to_string()))
-            .collect();
-        let class_values: Vec<Value> = class_files
-            .iter()
-            .map(|p| Value::String(p.to_string_lossy().to_string()))
-            .collect();
         Ok(json!({
             "directory": directory.to_string_lossy(),
-            "files": all_files,
-            "classFiles": class_values,
+            "files": [Value::String(analysis_path.to_string_lossy().into_owned())],
             "analysisFile": analysis_path.to_string_lossy(),
         }))
     }
@@ -862,6 +971,42 @@ impl ExamService {
                 next["studentId"] = Value::String(format!("{:0>2}", clean));
             }
             next_student = next;
+            let target_class = next_student
+                .get("classId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target_id = next_student
+                .get("studentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target_name = next_student
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            for (other_client_id, other) in &state.clients {
+                if other_client_id == client_id {
+                    continue;
+                }
+                let Some(os) = &other.student else { continue };
+                if os.get("classId").and_then(Value::as_str).unwrap_or("") != target_class {
+                    continue;
+                }
+                let other_id = os.get("studentId").and_then(Value::as_str).unwrap_or("");
+                let other_name = os.get("name").and_then(Value::as_str).unwrap_or("");
+                if field == "studentId" && other_id == target_id {
+                    return Err(anyhow!(
+                        "班级 {} 的学号 {} 已被考生“{}”使用，无法修改为重复学号；请直接修改该考生的姓名或更换学号",
+                        target_class,
+                        target_id,
+                        other_name
+                    ));
+                }
+                if other_id == target_id && other_name == target_name {
+                    return Err(anyhow!(
+                        "已存在班级、学号和姓名完全相同的其他考生记录，无法保存重复信息"
+                    ));
+                }
+            }
         }
         let profile_version = {
             let state = self.inner.state.lock();
@@ -1051,12 +1196,12 @@ impl ExamService {
             resume_from: None,
         };
         if let Some(prev) = submitted {
-            let mut decision = reject("该考生已提交试卷，已拒绝重复登录");
+            let mut decision = reject("该考生已提交试卷，已拒绝重复登录。");
             decision.previous = Some(prev);
             return decision;
         }
         if let Some(prev) = active {
-            let mut decision = reject("该考生正在考试中，已拒绝重复登录");
+            let mut decision = reject("该考生正在考试中，已拒绝重复登录。");
             decision.previous = Some(prev);
             return decision;
         }
@@ -1085,36 +1230,78 @@ impl ExamService {
             .get("candidateId")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let mut id_used = false;
-        let mut name_used = false;
         for client in state.clients.values() {
             let Some(cs) = &client.student else { continue };
             if !candidate_id.is_empty() && client.candidate_id.as_deref() == Some(candidate_id) {
                 continue;
             }
-            let same_id = cs.get("classId").and_then(Value::as_str).unwrap_or("") == class_id
-                && cs.get("studentId").and_then(Value::as_str).unwrap_or("") == student_id;
             let same_name = cs.get("classId").and_then(Value::as_str).unwrap_or("") == class_id
                 && cs.get("name").and_then(Value::as_str).unwrap_or("") == name;
-            if same_id && same_name {
-                return Some("both");
-            }
-            if same_id {
-                id_used = true;
-            }
-            if same_name {
-                name_used = true;
+            let same_id = cs.get("classId").and_then(Value::as_str).unwrap_or("") == class_id
+                && cs.get("studentId").and_then(Value::as_str).unwrap_or("") == student_id;
+            if same_name && !same_id {
+                return Some("name");
             }
         }
-        if id_used && name_used {
-            Some("both")
-        } else if id_used {
-            Some("studentId")
-        } else if name_used {
-            Some("name")
-        } else {
-            None
+        None
+    }
+
+    fn student_id_name_mismatch_locked(
+        state: &ServerState,
+        student: &Value,
+        exclude_client_id: &str,
+    ) -> Option<(String, &'static str, ClientRecord)> {
+        let class_id = student.get("classId").and_then(Value::as_str).unwrap_or("");
+        let name = student.get("name").and_then(Value::as_str).unwrap_or("");
+        let student_id = student
+            .get("studentId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let candidate_id = student
+            .get("candidateId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let now = now_millis();
+        let mut matches = Vec::new();
+        for client in state.clients.values() {
+            if client.client_id == exclude_client_id {
+                continue;
+            }
+            if !candidate_id.is_empty() && client.candidate_id.as_deref() == Some(candidate_id) {
+                continue;
+            }
+            let Some(cs) = &client.student else { continue };
+            let cs_class = cs.get("classId").and_then(Value::as_str).unwrap_or("");
+            let cs_id = cs.get("studentId").and_then(Value::as_str).unwrap_or("");
+            let cs_name = cs.get("name").and_then(Value::as_str).unwrap_or("");
+            if cs_class != class_id || cs_id != student_id || cs_name == name {
+                continue;
+            }
+            let active = client.logged_in != Some(false) && now - client.last_seen < 1800;
+            matches.push((client, cs_name, client.submitted, active));
         }
+        matches
+            .into_iter()
+            .max_by_key(|(client, _, submitted, active)| {
+                let priority = if *submitted {
+                    2
+                } else if *active {
+                    1
+                } else {
+                    0
+                };
+                (priority, client.last_seen)
+            })
+            .map(|(client, cs_name, submitted, active)| {
+                let status = if submitted {
+                    "已提交试卷"
+                } else if active {
+                    "正在考试"
+                } else {
+                    "当前未在考试"
+                };
+                (cs_name.to_string(), status, client.clone())
+            })
     }
 
     fn update_client_locked(&self, payload: &Value, address: &str, preserve_student: bool) {
@@ -1206,8 +1393,8 @@ impl ExamService {
         if let Some(progress) = payload.get("progress").filter(|v| !v.is_null()) {
             record.progress = progress.clone();
         }
-        if let Some(submitted) = payload.get("submitted").and_then(Value::as_bool) {
-            record.submitted = submitted;
+        if payload.get("submitted").and_then(Value::as_bool) == Some(true) {
+            record.submitted = true;
         }
         record.last_seen = now_millis();
         let payload_lan_ip = payload
@@ -1301,7 +1488,28 @@ impl ExamService {
             let conflict = Self::identity_conflict_locked(&state, student)
                 .map(Value::from)
                 .unwrap_or(Value::Null);
-            return Ok((200, json!({"conflict": conflict})));
+            let exclude_client_id = payload
+                .get("clientId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mismatch = Self::student_id_name_mismatch_locked(&state, student, exclude_client_id)
+                .map(|(registered_name, status_text, _)| {
+                    json!({"name": registered_name, "status": status_text})
+                })
+                .unwrap_or(Value::Null);
+            let lan_ip_raw = payload.get("lanIp").and_then(Value::as_str).unwrap_or("");
+            let lan_ip = if lan_ip_raw.is_empty() {
+                remote_address
+            } else {
+                lan_ip_raw
+            };
+            let decision = Self::evaluate_login_attempt_locked(&state, student, lan_ip);
+            let rejection = if decision.allow {
+                Value::Null
+            } else {
+                Value::String(decision.reason)
+            };
+            return Ok((200, json!({"conflict": conflict, "mismatch": mismatch, "rejection": rejection})));
         }
         if method == "POST" && pathname == "/api/submission-status" {
             let payload: Value = serde_json::from_slice(body)?;
@@ -1426,6 +1634,46 @@ impl ExamService {
             if self.has_submitted(&student) {
                 return Ok((409, json!({"error": "你已提交本场考试，不可重考"})));
             }
+            if let Some((registered_name, status_text, previous)) =
+                Self::student_id_name_mismatch_locked(&self.inner.state.lock(), &student, &client_id)
+            {
+                let attempted_name = student.get("name").and_then(Value::as_str).unwrap_or("");
+                let student_id = student
+                    .get("studentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let reason = format!(
+                    "学号 {student_id} 已登记为“{registered_name}”（{status_text}），与本次姓名“{attempted_name}”不一致，已拒绝登录；请核对姓名或联系监考老师在服务端修改姓名/删除记录后重试"
+                );
+                let prev_ip = {
+                    let ip = client_ip(&previous);
+                    if ip.is_empty() {
+                        "—".to_string()
+                    } else {
+                        ip
+                    }
+                };
+                let details = json!({
+                    "kind": "login-rejected",
+                    "classId": student.get("classId").and_then(Value::as_str).unwrap_or(""),
+                    "studentId": student_id,
+                    "name": attempted_name,
+                    "reason": reason,
+                    "previous": {
+                        "time": previous.first_login_at,
+                        "ip": prev_ip,
+                    },
+                    "current": {
+                        "time": now_iso(),
+                        "ip": if lan_ip.is_empty() { "—" } else { &lan_ip },
+                    },
+                });
+                self.inner.emit(ServerEvent::LoginRejected(details.clone()));
+                return Ok((
+                    409,
+                    json!({"error": reason, "code": "STUDENT_ID_NAME_MISMATCH", "rejection": details}),
+                ));
+            }
             let conflict = Self::identity_conflict_locked(&self.inner.state.lock(), &student);
             let confirm = payload
                 .get("confirmDuplicate")
@@ -1531,6 +1779,7 @@ impl ExamService {
                     "ok": true,
                     "student": client.and_then(|c| c.student.clone()),
                     "studentVersion": client.and_then(|c| c.profile_version).unwrap_or(1),
+                    "submitted": client.map(|c| c.submitted).unwrap_or(false),
                 }),
             ));
         }
@@ -1638,8 +1887,36 @@ impl ExamService {
         Ok((404, json!({"error": "接口不存在"})))
     }
 
+    pub fn http_port(&self) -> u16 {
+        self.inner.http_port.load(Ordering::Relaxed)
+    }
+
     pub async fn start(&self) -> Result<()> {
-        let listener = TcpListener::bind(("0.0.0.0", HTTP_PORT)).await?;
+        const PORT_TRY_COUNT: u16 = 100;
+        let mut bound = None;
+        let mut last_error = None;
+        for offset in 0..PORT_TRY_COUNT {
+            let port = HTTP_PORT + offset;
+            match TcpListener::bind(("0.0.0.0", port)).await {
+                Ok(listener) => {
+                    bound = Some((listener, port));
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let Some((listener, bound_port)) = bound else {
+            let detail = last_error
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "未知错误".to_string());
+            return Err(anyhow!(
+                "端口 {}-{} 均不可用，无法启动服务：{}",
+                HTTP_PORT,
+                HTTP_PORT + PORT_TRY_COUNT - 1,
+                detail
+            ));
+        };
+        self.inner.http_port.store(bound_port, Ordering::Relaxed);
         let mut stop_rx = self.inner.stop_tx.subscribe();
         let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
@@ -1679,7 +1956,7 @@ impl ExamService {
                             let Ok((len, remote)) = result else { continue };
                             let Some(message) = parse_protocol_message(&buffer[..len]) else { continue };
                             if message.get("kind").and_then(Value::as_str) == Some("hello") {
-                                send_udp(&recv_socket, &json!({"kind": "server", "httpPort": HTTP_PORT}), &remote.ip().to_canonical().to_string(), remote.port()).await;
+                                send_udp(&recv_socket, &json!({"kind": "server", "httpPort": bound_port}), &remote.ip().to_canonical().to_string(), remote.port()).await;
                                 if let (Some(inner), Some(client_id)) = (weak_recv.upgrade(), message.get("clientId").and_then(Value::as_str)) {
                                     let mut state = inner.state.lock();
                                     if let Some(client) = state.clients.get_mut(client_id) {
@@ -1704,7 +1981,7 @@ impl ExamService {
                         _ = stop_scan.changed() => break,
                         _ = interval.tick() => {
                             for (host, port) in broadcast_targets(CLIENT_UDP_PORT) {
-                                send_udp(&scan_socket, &json!({"kind": "scan", "httpPort": HTTP_PORT}), &host, port).await;
+                                send_udp(&scan_socket, &json!({"kind": "scan", "httpPort": bound_port}), &host, port).await;
                             }
                         }
                     }

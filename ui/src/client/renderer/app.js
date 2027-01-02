@@ -6,23 +6,31 @@ let currentStudent = null;
 let connected = false;
 let paperLoading = false;
 let submitting = false;
-let examInterrupted = false;
 let submissionChecking = false;
 let submissionBlocked = false;
-let submissionCheckTimer;
-let submissionCheckVersion = 0;
+let idMismatchBlocked = false;
+let loginRejectedBlocked = false;
+let loginFormTouched = false;
 let paperRetryTimer;
 let pendingIdentityLogin = null;
-const recoveryModal = document.getElementById('recovery-modal');
 const submitModal = document.getElementById('submit-modal');
 const identityModal = document.getElementById('identity-modal');
+const closeExamModal = document.getElementById('close-exam-modal');
+
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
 
 function showScreen(id) {
-  for (const screen of screens) document.getElementById(screen).classList.toggle('hidden', screen !== id);
+  for (const screen of screens) {
+    const el = document.getElementById(screen);
+    const hide = screen !== id;
+    if (el.classList.contains('hidden') !== hide) el.classList.toggle('hidden', hide);
+  }
   const titleNode = document.getElementById('titlebar-paper-name');
   const showTitle = id === 'exam-screen' && Boolean(currentPaper);
-  titleNode.classList.toggle('hidden', !showTitle);
-  if (showTitle) titleNode.textContent = (currentPaper.paperName || currentPaper.title || '').replace(/\.(md|markdown)$/i, '');
+  if (titleNode.classList.contains('hidden') !== !showTitle) titleNode.classList.toggle('hidden', !showTitle);
+  if (showTitle) setText(titleNode, (currentPaper.paperName || currentPaper.title || '').replace(/\.(md|markdown)$/i, ''));
 }
 
 function renderExamStudentInfo() {
@@ -32,77 +40,209 @@ function renderExamStudentInfo() {
   document.getElementById('exam-student-id').textContent = currentStudent.studentId;
 }
 
-function toast(message) {
-  const element = document.getElementById('toast');
-  element.textContent = message;
-  element.classList.remove('hidden');
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => element.classList.add('hidden'), 4500);
+const toastElement = document.getElementById('toast');
+const toastTextElement = document.getElementById('toast-text');
+const toastCloseButton = document.getElementById('toast-close');
+let toastRemainingMs = 5000;
+let toastStartedAt = 0;
+
+function hideToast() {
+  clearTimeout(toastElement.timer);
+  toastElement.timer = null;
+  toastElement.classList.add('hidden');
 }
 
-function cleanValue(input) {
-  const clean = input.value.replace(/\s/g, '');
-  if (input.value !== clean) input.value = clean;
-  return clean;
+function startToastTimer(ms) {
+  clearTimeout(toastElement.timer);
+  toastRemainingMs = ms;
+  toastStartedAt = Date.now();
+  toastElement.timer = setTimeout(hideToast, ms);
+}
+
+function toast(message, tone = '') {
+  setText(toastTextElement, message);
+  toastElement.classList.toggle('toast-danger', tone === 'danger');
+  toastElement.classList.toggle('toast-success', tone === 'success');
+  toastElement.classList.remove('hidden');
+  startToastTimer(5000);
+}
+
+toastCloseButton.addEventListener('click', hideToast);
+toastElement.addEventListener('mouseenter', () => {
+  if (toastElement.classList.contains('hidden') || !toastElement.timer) return;
+  clearTimeout(toastElement.timer);
+  toastElement.timer = null;
+  toastRemainingMs = Math.max(0, toastRemainingMs - (Date.now() - toastStartedAt));
+});
+toastElement.addEventListener('mouseleave', () => {
+  if (toastElement.classList.contains('hidden') || toastElement.timer) return;
+  startToastTimer(toastRemainingMs > 0 ? toastRemainingMs : 1000);
+});
+
+function cleanLoginInputValue(id) {
+  return document.getElementById(id).value.replace(/\s/g, '');
 }
 
 function loginInputValid() {
-  return /^\d{4}$/.test(document.getElementById('class-id').value)
-    && document.getElementById('student-name').value.length > 0
-    && /^\d{1,2}$/.test(document.getElementById('student-id').value);
+  return /^\d{4}$/.test(cleanLoginInputValue('class-id'))
+    && cleanLoginInputValue('student-name').length > 0
+    && /^\d{1,2}$/.test(cleanLoginInputValue('student-id'));
 }
 
 function loginReady() {
   const ready = connected && loginInputValid() && Boolean(currentPaper?.sections?.length)
-    && !submissionChecking && !submissionBlocked;
-  document.getElementById('login-button').disabled = !ready;
+    && !submissionChecking && !submissionBlocked && !idMismatchBlocked && !loginRejectedBlocked;
+  const button = document.getElementById('login-button');
+  if (button.disabled !== !ready) button.disabled = !ready;
 }
 
-function clearSubmissionStatus() {
-  submissionCheckVersion += 1;
-  clearTimeout(submissionCheckTimer);
-  submissionChecking = false;
-  submissionBlocked = false;
-  document.getElementById('submission-warning').textContent = '';
-  loginReady();
+function loginFormatHint() {
+  if (!loginFormTouched || loginInputValid()) return '';
+  const classId = cleanLoginInputValue('class-id');
+  const name = cleanLoginInputValue('student-name');
+  const studentId = cleanLoginInputValue('student-id');
+  if (!/^\d{4}$/.test(classId)) return classId ? '班级须为 4 位数字' : '请填写班级';
+  if (!name) return '请填写姓名';
+  if (!/^\d{1,2}$/.test(studentId)) return studentId ? '学号须为 1～2 位数字' : '请填写学号';
+  return '';
 }
 
-function checkSubmissionStatus() {
-  const version = ++submissionCheckVersion;
-  clearTimeout(submissionCheckTimer);
-  submissionBlocked = false;
-  document.getElementById('submission-warning').textContent = '';
-  if (!connected || !currentPaper?.sections?.length || !loginInputValid()) {
-    submissionChecking = false;
-    loginReady();
-    return;
+function formatFormErrorText(text) {
+  const comma = /[，,]/.exec(text);
+  if (comma && text.slice(comma.index + 1).trim()) {
+    return text.slice(0, comma.index + 1) + '\n' + text.slice(comma.index + 1).trimStart();
   }
-  submissionChecking = true;
-  loginReady();
-  const examId = currentPaper.examId;
-  const student = {
-    classId: document.getElementById('class-id').value,
-    name: document.getElementById('student-name').value,
-    studentId: document.getElementById('student-id').value.padStart(2, '0'),
-  };
-  submissionCheckTimer = setTimeout(async () => {
+  return text;
+}
+
+function setLoginErrorText(text, rejected = false) {
+  const errorElement = document.getElementById('login-error');
+  if (errorElement.dataset.mismatchKey) delete errorElement.dataset.mismatchKey;
+  setText(errorElement, text);
+  if (errorElement.classList.contains('rejected') !== rejected) {
+    errorElement.classList.toggle('rejected', rejected);
+  }
+}
+
+function renderStudentIdMismatchError(studentId) {
+  const errorElement = document.getElementById('login-error');
+  if (errorElement.dataset.mismatchKey === studentId) return;
+  errorElement.dataset.mismatchKey = studentId;
+  if (!errorElement.classList.contains('rejected')) errorElement.classList.add('rejected');
+  errorElement.replaceChildren(
+    document.createTextNode('学号'),
+    element('span', 'login-error-student-id', studentId),
+    document.createTextNode(formatFormErrorText('已被使用，如有疑问可联系监考老师。')),
+  );
+}
+
+let compositionActive = false;
+
+function createLoginValidator() {
+  let timer = null;
+  let version = 0;
+  const run = async (runVersion) => {
+    if (runVersion !== version) return;
+    if (compositionActive) {
+      submissionChecking = false;
+      schedule(500);
+      return;
+    }
+    const examId = currentPaper?.examId;
+    const hint = loginFormatHint();
+    if (hint || !connected || !examId || !loginInputValid()) {
+      submissionBlocked = false;
+      idMismatchBlocked = false;
+      loginRejectedBlocked = false;
+      setWarningText('');
+      setLoginErrorText(formatFormErrorText(hint));
+      loginReady();
+      return;
+    }
+    const student = loginFormValue();
     try {
-      const status = await window.examApi.submissionStatus(student);
-      if (version !== submissionCheckVersion || currentPaper?.examId !== examId) return;
-      submissionBlocked = Boolean(status.submitted);
-      document.getElementById('submission-warning').textContent = submissionBlocked ? '你已提交本场考试，不可重考' : '';
-    } catch {
-      if (version === submissionCheckVersion) {
-        submissionBlocked = false;
-        document.getElementById('submission-warning').textContent = '';
+      const [status, check] = await Promise.all([
+        window.examApi.submissionStatus(student),
+        window.examApi.identityCheck(student),
+      ]);
+      if (runVersion !== version || currentPaper?.examId !== examId || compositionActive) {
+        if (runVersion === version && compositionActive) {
+          submissionChecking = false;
+          schedule(500);
+        }
+        return;
       }
+      submissionBlocked = Boolean(status.submitted);
+      idMismatchBlocked = Boolean(check.mismatch);
+      loginRejectedBlocked = Boolean(check.rejection);
+      if (submissionBlocked) {
+        loginRejectedBlocked = false;
+        setWarningText(formatFormErrorText('你已提交本场考试，不可重考'));
+        setLoginErrorText('');
+      } else if (loginRejectedBlocked) {
+        idMismatchBlocked = false;
+        setWarningText('');
+        setLoginErrorText(formatFormErrorText(check.rejection), true);
+      } else if (idMismatchBlocked) {
+        setWarningText('');
+        renderStudentIdMismatchError(student.studentId);
+      } else {
+        setWarningText('');
+        setLoginErrorText('');
+      }
+    } catch {
+      if (runVersion !== version || compositionActive) return;
+      submissionBlocked = false;
+      idMismatchBlocked = false;
+      loginRejectedBlocked = false;
+      setWarningText('');
+      setLoginErrorText(formatFormErrorText(loginFormatHint()));
     } finally {
-      if (version === submissionCheckVersion) {
+      if (runVersion === version && !compositionActive) {
         submissionChecking = false;
         loginReady();
       }
     }
-  }, 200);
+  };
+  function schedule(delay = 500) {
+    version += 1;
+    const currentVersion = version;
+    clearTimeout(timer);
+    submissionBlocked = false;
+    idMismatchBlocked = false;
+    loginRejectedBlocked = false;
+    submissionChecking = true;
+    if (!compositionActive) {
+      setWarningText('');
+      setLoginErrorText('');
+      loginReady();
+    }
+    timer = setTimeout(() => run(currentVersion), Math.max(0, delay));
+  }
+  return {
+    schedule,
+    cancel() {
+      version += 1;
+      clearTimeout(timer);
+      timer = null;
+      submissionChecking = false;
+    },
+  };
+}
+
+const loginValidator = createLoginValidator();
+
+function setWarningText(text) {
+  setText(document.getElementById('submission-warning'), text);
+}
+
+function clearSubmissionStatus() {
+  loginValidator.cancel();
+  submissionBlocked = false;
+  idMismatchBlocked = false;
+  loginRejectedBlocked = false;
+  setWarningText('');
+  loginReady();
 }
 
 async function loadPaper() {
@@ -126,22 +266,11 @@ async function loadPaper() {
     paperRetryTimer = setTimeout(loadPaper, 1000);
   } finally {
     paperLoading = false;
-    checkSubmissionStatus();
+    if (!currentStudent) loginValidator.schedule(0);
   }
 }
 
-function openRecoveryModal() {
-  if (!recoveryModal.classList.contains('hidden')) return;
-  document.getElementById('exam-screen').inert = true;
-  document.querySelector('.titlebar').inert = true;
-  recoveryModal.classList.remove('hidden');
-  const resumeButton = document.getElementById('resume-exam');
-  resumeButton.disabled = !connected;
-  resumeButton.focus();
-}
-
-function closeRecoveryModal() {
-  recoveryModal.classList.add('hidden');
+function clearExamModalInert() {
   document.getElementById('exam-screen').inert = false;
   document.querySelector('.titlebar').inert = false;
 }
@@ -162,12 +291,10 @@ function closeSubmitModal() {
 
 function openIdentityModal(conflict, value) {
   const warnings = {
-    studentId: '此学号已被人使用，如继续登录，则按照姓名排序',
     name: '此姓名已被人使用，如继续登录，则按照学号排序',
-    both: '此学号和姓名都已被人使用，如继续登录，则按照登录时间排序',
   };
   pendingIdentityLogin = value;
-  document.getElementById('identity-warning').textContent = warnings[conflict];
+  document.getElementById('identity-warning').textContent = warnings[conflict] || warnings.name;
   document.getElementById('login-screen').inert = true;
   document.querySelector('.titlebar').inert = true;
   identityModal.classList.remove('hidden');
@@ -181,14 +308,71 @@ function closeIdentityModal() {
   document.querySelector('.titlebar').inert = false;
 }
 
+function onAnsweringScreen() {
+  return !document.getElementById('exam-screen').classList.contains('hidden')
+    && document.getElementById('submit-success').classList.contains('hidden');
+}
+
+function openCloseExamModal() {
+  if (closeExamModal.classList.contains('hidden')) {
+    document.getElementById('exam-screen').inert = true;
+    document.querySelector('.titlebar').inert = true;
+    closeExamModal.classList.remove('hidden');
+    document.getElementById('cancel-close-exam').focus();
+  }
+}
+
+function hasOtherOpenModal() {
+  return [submitModal, identityModal]
+    .some((modal) => !modal.classList.contains('hidden'));
+}
+
+function closeCloseExamModal() {
+  closeExamModal.classList.add('hidden');
+  if (!hasOtherOpenModal()) {
+    document.getElementById('exam-screen').inert = false;
+    document.querySelector('.titlebar').inert = false;
+  }
+}
+
+function requestClose() {
+  if (onAnsweringScreen()) openCloseExamModal();
+  else window.examApi.exit();
+}
+
+document.addEventListener('click', (event) => {
+  const closeButton = event.target.closest?.('[data-window-action="close"]');
+  if (!closeButton) return;
+  event.preventDefault();
+  event.stopPropagation();
+  requestClose();
+}, true);
+
+document.getElementById('cancel-close-exam').addEventListener('click', () => {
+  closeCloseExamModal();
+  if (!hasOtherOpenModal()) document.querySelector('[data-window-action="close"]')?.focus();
+});
+document.getElementById('confirm-close-exam').addEventListener('click', () => {
+  window.examApi.exit();
+});
+
+let connectionInitialized = false;
+
 function connectionChanged(state) {
   const wasConnected = connected;
   connected = state.connected;
+  if (wasConnected === connected && connectionInitialized) return;
+  connectionInitialized = true;
   if (!connected && !identityModal.classList.contains('hidden')) closeIdentityModal();
-  if (!connected && currentStudent && !submitting) examInterrupted = true;
+  if (!connected && currentStudent) {
+    toast('服务器已离线，继续作答并等待服务端恢复连接', 'danger');
+  }
   if (connected) {
     if (!currentStudent) showScreen('login-screen');
-    else if (examInterrupted && !submitting) openRecoveryModal();
+    else if (wasConnected !== connected && document.getElementById('submit-success').classList.contains('hidden')) {
+      updateProgress();
+      toast('服务器已恢复连接', 'success');
+    }
     if (!wasConnected) loadPaper();
   } else if (!currentStudent) {
     currentPaper = null;
@@ -199,33 +383,51 @@ function connectionChanged(state) {
   if (currentStudent) {
     clearSubmissionStatus();
     updateProgress();
-  } else if (wasConnected !== connected) checkSubmissionStatus();
+  } else if (wasConnected !== connected) loginValidator.schedule(0);
   else loginReady();
 }
 
 for (const input of document.querySelectorAll('#login-form input')) {
-  input.addEventListener('input', () => { cleanValue(input); checkSubmissionStatus(); });
+  input.addEventListener('compositionstart', () => {
+    compositionActive = true;
+  });
+  input.addEventListener('input', (event) => {
+    if (event.isComposing || input.isComposing || compositionActive) return;
+    loginFormTouched = true;
+    loginValidator.schedule(500);
+  });
+  input.addEventListener('compositionend', () => {
+    compositionActive = false;
+    loginFormTouched = true;
+    loginValidator.schedule(500);
+  });
+  input.addEventListener('blur', () => {
+    compositionActive = false;
+  });
 }
 
 function loginFormValue() {
   return {
-    classId: document.getElementById('class-id').value,
-    name: document.getElementById('student-name').value,
-    studentId: document.getElementById('student-id').value.padStart(2, '0'),
+    classId: cleanLoginInputValue('class-id'),
+    name: cleanLoginInputValue('student-name'),
+    studentId: cleanLoginInputValue('student-id').padStart(2, '0'),
   };
 }
 
 async function attemptLogin(value, confirmDuplicate = false) {
-  if (submissionBlocked || submissionChecking) return;
+  if (submissionBlocked || submissionChecking || idMismatchBlocked || loginRejectedBlocked || !loginInputValid()) return;
   const button = document.getElementById('login-button');
-  const errorElement = document.getElementById('login-error');
-  button.disabled = true;
-  errorElement.textContent = '';
-  errorElement.classList.remove('rejected');
+  if (!button.disabled) button.disabled = true;
+  setLoginErrorText('');
   try {
     if (!confirmDuplicate) {
       const check = await window.examApi.identityCheck(value);
-      if (check.conflict && check.conflict !== 'both') {
+      if (check.mismatch) {
+        idMismatchBlocked = true;
+        renderStudentIdMismatchError(value.studentId);
+        return;
+      }
+      if (check.conflict) {
         openIdentityModal(check.conflict, value);
         return;
       }
@@ -240,13 +442,22 @@ async function attemptLogin(value, confirmDuplicate = false) {
     const message = error.message
       .replace(/^Error invoking remote method '[^']+': Error: /, '')
       .replace(/^HTTP \d+:\s*/, '');
-    if (message.includes('已提交')) {
+    if (message.includes('该考生已提交试卷') || message.includes('已提交本场考试，不可重考')) {
       submissionBlocked = true;
-      errorElement.textContent = '';
-      document.getElementById('submission-warning').textContent = '你已提交本场考试，不可重考';
+      setLoginErrorText('');
+      setWarningText(formatFormErrorText('你已提交本场考试，不可重考'));
+    } else if (message.includes('已登记为') && message.includes('不一致，已拒绝登录')) {
+      idMismatchBlocked = true;
+      renderStudentIdMismatchError(value.studentId);
+    } else if (message.includes('已拒绝登录')) {
+      loginRejectedBlocked = true;
+      setLoginErrorText(formatFormErrorText(message), true);
+    } else if (message.includes('需要确认重复考生信息') && !confirmDuplicate) {
+      openIdentityModal('name', value);
+    } else if (message.includes('需要确认重复考生信息')) {
+      setLoginErrorText(formatFormErrorText('考生信息与他人重复，请核对班级、学号或姓名后重试，或联系监考老师处理'), true);
     } else {
-      errorElement.classList.add('rejected');
-      errorElement.textContent = message;
+      setLoginErrorText(formatFormErrorText(message), true);
     }
   } finally {
     loginReady();
@@ -540,34 +751,19 @@ function updateProgress() {
   window.examApi.progress(progress);
 }
 
-document.getElementById('resume-exam').addEventListener('click', () => {
-  if (!connected) return;
-  examInterrupted = false;
-  closeRecoveryModal();
-  updateProgress();
-  toast('已恢复之前的考试和答题内容');
-});
-
-document.getElementById('reset-recovery').addEventListener('click', () => {
-  localStorage.removeItem(answerStorageKey());
-  for (const key of Object.keys(answers)) delete answers[key];
-  examInterrupted = false;
-  renderExam();
-  document.getElementById('exam-content').scrollTop = 0;
-  closeRecoveryModal();
-  toast('本次考试已重置，请重新作答');
-});
-
 document.addEventListener('keydown', (event) => {
   const activeModal = !submitModal.classList.contains('hidden')
     ? submitModal
     : (!identityModal.classList.contains('hidden')
       ? identityModal
-      : (!recoveryModal.classList.contains('hidden') ? recoveryModal : null));
+      : (!closeExamModal.classList.contains('hidden') ? closeExamModal : null));
   if (!activeModal) return;
-  if (event.key === 'Escape' && [submitModal, identityModal].includes(activeModal)) {
+  if (event.key === 'Escape' && [submitModal, identityModal, closeExamModal].includes(activeModal)) {
     event.preventDefault();
-    if (activeModal === submitModal) {
+    if (activeModal === closeExamModal) {
+      closeCloseExamModal();
+      if (!hasOtherOpenModal()) document.querySelector('[data-window-action="close"]')?.focus();
+    } else if (activeModal === submitModal) {
       closeSubmitModal();
       document.getElementById('submit-button').focus();
     } else {
@@ -619,13 +815,13 @@ document.getElementById('confirm-submit').addEventListener('click', async () => 
 });
 
 function resetExamView() {
-  examInterrupted = false;
-  closeRecoveryModal();
+  clearExamModalInert();
   closeSubmitModal();
   closeIdentityModal();
   currentStudent = null;
   currentPaper = null;
   submitting = false;
+  loginFormTouched = false;
   clearSubmissionStatus();
   for (const key of Object.keys(answers)) delete answers[key];
   document.getElementById('exam-content').classList.remove('hidden');
@@ -642,7 +838,7 @@ document.getElementById('return-login').addEventListener('click', async () => {
   await window.examApi.logout();
   resetExamView();
   document.getElementById('login-form').reset();
-  document.getElementById('login-error').textContent = '';
+  setLoginErrorText('');
   showScreen(connected ? 'login-screen' : 'connect-screen');
   loadPaper();
 });
@@ -693,10 +889,30 @@ window.examApi.onForceLogout((info) => {
   if (student) localStorage.removeItem(answerStorageKey(student));
   resetExamView();
   document.getElementById('login-form').reset();
-  document.getElementById('login-error').textContent = '';
+  setLoginErrorText('');
   showScreen(connected ? 'login-screen' : 'connect-screen');
   loadPaper();
   toast('考试进度已删除，请重新登录');
+});
+window.examApi.onSubmitted(() => {
+  if (!currentStudent) return;
+  localStorage.removeItem(answerStorageKey());
+  for (const key of Object.keys(answers)) delete answers[key];
+  submitting = false;
+  closeSubmitModal();
+  clearExamModalInert();
+  closeCloseExamModal();
+  document.getElementById('exam-content').classList.add('hidden');
+  document.getElementById('question-navigation').classList.add('hidden');
+  document.getElementById('exam-side-panel').classList.add('hidden');
+  document.getElementById('submit-button').disabled = true;
+  document.getElementById('submit-success').classList.remove('hidden');
+  showScreen('exam-screen');
+  document.getElementById('return-login').focus();
+  toast('服务端已记录你的试卷提交，无需重复交卷');
+});
+window.examApi.onCloseRequested(() => {
+  if (closeExamModal.classList.contains('hidden')) requestClose();
 });
 window.examApi.onConnection(connectionChanged);
 window.examApi.connection().then(connectionChanged);

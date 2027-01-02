@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:41731">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:*">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>摩卡局域网考试系统-服务端</title>
   <link rel="stylesheet" href="../../shared/renderer.css">
@@ -60,7 +60,7 @@
   <div id="reset-modal" class="modal-backdrop hidden">
     <section class="reset-dialog" role="alertdialog" aria-modal="true" aria-labelledby="reset-title" aria-describedby="reset-warning">
       <div class="reset-dialog-icon"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg><h2 id="reset-title">重置考试</h2></div>
-      <p id="reset-warning">此操作会重置所有考试信息，已登录客户端的考题会被重置为未做状态</p>
+      <p id="reset-warning">此操作会重置所有考试信息，已登录客户端的考题会被重置为未做状态，考生会退回登录界面。</p>
       <div class="reset-dialog-actions">
         <button id="cancel-reset" class="secondary-button" type="button">取消</button>
         <button id="confirm-reset" class="danger-button" type="button">确定</button>
@@ -114,6 +114,16 @@
       <div class="reset-dialog-actions">
         <button id="cancel-profile-edit" class="secondary-button" type="button">取消</button>
         <button id="confirm-profile-edit" class="primary-button" type="button">确定</button>
+      </div>
+    </section>
+  </div>
+  <div id="close-exam-modal" class="modal-backdrop hidden">
+    <section class="reset-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-exam-title" aria-describedby="close-exam-warning">
+      <div class="reset-dialog-icon"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg><h2 id="close-exam-title">关闭确认</h2></div>
+      <p id="close-exam-warning">关闭窗口将直接结束考试，所有考试信息将全部丢失！</p>
+      <div class="reset-dialog-actions">
+        <button id="cancel-close-exam" class="secondary-button" type="button">取消</button>
+        <button id="confirm-close-exam" class="danger-button" type="button">确定</button>
       </div>
     </section>
   </div>

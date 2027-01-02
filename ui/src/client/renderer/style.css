@@ -35,11 +35,13 @@
 :root[data-theme="dark"] .login-card input::placeholder { color: #48505b; }
 input:focus-visible, textarea:focus-visible { outline: none; }
 .full-button { width: 100%; height: 44px; }
-.form-messages { position: absolute; left: 30px; right: 30px; bottom: 82px; z-index: 3; display: grid; gap: 6px; pointer-events: none; }
-.form-error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--danger); }
-.form-error:not(:empty) { padding: 6px 10px; border-radius: 6px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); box-shadow: 0 4px 14px rgb(0 0 0 / 12%); }
-.form-error.rejected { color: #ff6b76; font-weight: 600; }
+.field.login-actions { grid-template-columns: 100px minmax(0, 1fr); align-items: center; column-gap: 12px; margin-top: 15px; }
+.form-messages { display: grid; gap: 6px; }
+.form-messages:not(:has(.form-error:not(:empty))) { display: none; }
+.form-error { margin: 0; font-size: 14px; line-height: 1.5; color: var(--danger); white-space: pre-line; }
+.form-error.rejected { font-weight: normal; }
 .form-error:empty { display: none; }
+.login-error-student-id { color: var(--accent); font-weight: normal; margin: 0 2px; }
 .exam-screen { display: flex; flex-direction: column; }
 .titlebar { position: relative; }
 .titlebar-paper-name { position: absolute; left: 50%; transform: translateX(-50%); max-width: calc(100% - 460px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text); pointer-events: none; }
@@ -137,7 +139,14 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .submit-dialog .recovery-icon { color: #e5ad54; background: rgb(229 173 84 / 12%); }
 .recovery-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
 .recovery-actions button { min-width: 112px; }
-.toast { position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); z-index: 20; padding: 12px 18px; border-radius: 8px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border); box-shadow: var(--shadow); max-width: 600px; }
+.toast { position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); z-index: 80; padding: 12px 14px 12px 18px; border-radius: 8px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border); box-shadow: var(--shadow); max-width: min(600px, calc(100vw - 40px)); display: flex; align-items: center; gap: 12px; }
+.toast-text { flex: 1 1 auto; }
+.toast-close { flex: 0 0 24px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: 5px; background: transparent; color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer; }
+.toast-close:hover { color: var(--text); background: var(--accent-soft); }
+.toast.toast-danger { background: #b4232d; border-color: #b4232d; color: #fff; }
+.toast.toast-success { background: #177245; border-color: #177245; color: #fff; }
+.toast.toast-danger .toast-close, .toast.toast-success .toast-close { color: rgba(255, 255, 255, .85); }
+.toast.toast-danger .toast-close:hover, .toast.toast-success .toast-close:hover { color: #fff; background: rgba(255, 255, 255, .18); }
 .profile-notification { position: fixed; right: 28px; bottom: 28px; z-index: 80; min-width: 280px; max-width: 420px; padding: 16px 20px; border: 1px solid color-mix(in srgb, var(--success) 40%, var(--border)); border-radius: 10px; background: var(--surface-raised); box-shadow: var(--shadow); opacity: 1; transform: translateY(0); transition: opacity 500ms ease, transform 500ms ease; }
 .profile-notification.leaving { opacity: 0; transform: translateY(12px); }
 .profile-notification-title { margin-bottom: 10px; font-size: 15px; font-weight: 700; }

@@ -595,25 +595,24 @@ async fn server_http_sqlite_docx_and_state_flow_end_to_end() {
     assert_eq!(logged_out["students"][0]["submitted"], true);
 
     let exported = service.export_grades(&results_dir).unwrap();
-    assert_eq!(exported["files"].as_array().unwrap().len(), 2);
-    assert_eq!(exported["classFiles"].as_array().unwrap().len(), 1);
-    let docx_bytes = std::fs::read(results_dir.join("2401班成绩概览.docx")).unwrap();
+    assert_eq!(exported["files"].as_array().unwrap().len(), 1);
+    assert!(exported.get("classFiles").is_none());
+    assert!(!results_dir.join("2401班成绩概览.docx").exists());
+    let analysis = std::fs::read(exported["analysisFile"].as_str().unwrap()).unwrap();
     assert_eq!(
-        u32::from_le_bytes(docx_bytes[0..4].try_into().unwrap()),
+        u32::from_le_bytes(analysis[0..4].try_into().unwrap()),
         0x04034b50
     );
-    let entries = unzip_stored_entries(&docx_bytes);
+    let entries = unzip_stored_entries(&analysis);
     assert_eq!(
         entries.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
         vec!["[Content_Types].xml", "_rels/.rels", "word/document.xml"]
     );
-    let xml = String::from_utf8(entries[2].1.clone()).unwrap();
-    assert!(xml.contains("<w:t xml:space=\"preserve\">张三</w:t>"));
-    assert!(xml.contains("<w:t xml:space=\"preserve\">100</w:t>"));
-    let analysis = std::fs::read(exported["analysisFile"].as_str().unwrap()).unwrap();
-    let axml = String::from_utf8(unzip_stored_entries(&analysis)[2].1.clone()).unwrap();
+    let axml = String::from_utf8(entries[2].1.clone()).unwrap();
     assert!(axml.contains("根据本文档的&quot;考试成绩详情&quot;"));
     assert!(axml.contains("科目名称：Linux操作系统管理"));
+    assert!(axml.contains("<w:t xml:space=\"preserve\">张三</w:t>"));
+    assert!(axml.contains("<w:t xml:space=\"preserve\">100</w:t>"));
     assert_eq!(axml.matches("<w:tbl>").count(), 1);
     assert!(axml.contains("正确率") && axml.contains("总分"));
     assert!(axml.contains(">100%<"));
@@ -832,15 +831,28 @@ async fn duplicate_login_delete_force_logout_and_profile_sync() {
         .iter()
         .any(|s| s["clientId"] == "client-B" && s["progress"]["single"].is_null()));
 
-    // Partial identity conflicts require explicit confirmation.
+    // Same studentId with different name is rejected even with confirmDuplicate; name-only conflict still confirms.
     let partial = json!({"candidateId": "partial-candidate", "classId": "2401", "name": "李四", "studentId": "01"});
     assert!(
         login_http("partial-client", &partial, "192.168.1.50", false, &exam_id)
             .await
             .unwrap_err()
+            .contains("张三")
+    );
+    assert!(
+        login_http("partial-client", &partial, "192.168.1.50", true, &exam_id)
+            .await
+            .unwrap_err()
+            .contains("张三")
+    );
+    let name_only = json!({"candidateId": "name-only-candidate", "classId": "2401", "name": "张三", "studentId": "08"});
+    assert!(
+        login_http("name-only-client", &name_only, "192.168.1.50", false, &exam_id)
+            .await
+            .unwrap_err()
             .contains("需要确认重复考生信息")
     );
-    login_http("partial-client", &partial, "192.168.1.50", true, &exam_id)
+    login_http("name-only-client", &name_only, "192.168.1.50", true, &exam_id)
         .await
         .unwrap();
 
@@ -980,6 +992,24 @@ async fn real_client_service_auto_discovers_submits_and_syncs_profile() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn node_electron_modules_interoperate_with_rust_server() {
+    let mocha_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .parent()
+        .unwrap()
+        .join("Mocha");
+    let mocha_root = if mocha_root.join("src/server/service.js").is_file() {
+        mocha_root
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .unwrap()
+            .join("Mocha")
+    };
+    if !mocha_root.join("src/server/service.js").is_file() {
+        eprintln!("跳过：未找到原 Electron 工程 {}", mocha_root.display());
+        return;
+    }
     let temp = TempDir::new("mocha-cross-node");
     let service = ExamService::with_state_path(
         temp.path().join("results"),
@@ -989,21 +1019,6 @@ async fn node_electron_modules_interoperate_with_rust_server() {
     );
     service.start().await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let mocha_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .parent()
-        .unwrap()
-        .join("Mocha");
-    let mocha_root = if mocha_root.exists() {
-        mocha_root
-    } else {
-        // Mocha-Rust is a sibling of Mocha.
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(3)
-            .unwrap()
-            .join("Mocha")
-    };
     let student = json!({"candidateId": "node-candidate", "classId": "2401", "name": "跨端考生", "studentId": "08"});
     let exam_id = service.exam_id();
     let client_id = "node-electron-client";
@@ -1100,11 +1115,10 @@ async fn rust_client_interoperates_with_original_node_server() {
         .nth(3)
         .unwrap()
         .join("Mocha");
-    assert!(
-        mocha_root.join("src/server/service.js").is_file(),
-        "找不到原 Electron 工程：{}",
-        mocha_root.display()
-    );
+    if !mocha_root.join("src/server/service.js").is_file() {
+        eprintln!("跳过：未找到原 Electron 工程 {}", mocha_root.display());
+        return;
+    }
 
     let script = r#"
 const path = require('node:path');
@@ -1195,6 +1209,38 @@ const { ExamService } = require(path.join(process.argv[1], 'src/server/service.j
 }
 
 #[test]
+fn export_grades_only_creates_quality_analysis_docx() {
+    let temp = TempDir::new("mocha-export-only-analysis");
+    let results_dir = temp.path().join("results");
+    assert!(!results_dir.exists());
+    let service = ExamService::with_state_path(
+        results_dir.clone(),
+        temp.path().join(".exam-state.json"),
+        None,
+        None,
+    );
+    service
+        .load_paper(&sample_paper_path(), true, Some("测试试卷.md"))
+        .unwrap();
+    let out_dir = temp.path().join("export-out");
+    let exported = service.export_grades(&out_dir).unwrap();
+    assert_eq!(exported["files"].as_array().unwrap().len(), 1);
+    assert!(exported.get("classFiles").is_none());
+    let analysis_path = out_dir.join("质量分析提示词与参考数据.docx");
+    assert_eq!(
+        exported["analysisFile"].as_str().unwrap(),
+        analysis_path.to_string_lossy()
+    );
+    assert!(analysis_path.is_file());
+    let entries = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(entries, vec!["质量分析提示词与参考数据.docx"]);
+    service.close();
+}
+
+#[test]
 fn quality_analysis_docx_groups_by_class_with_per_type_ratio_and_rate() {
     use mocha_core::docx::{create_quality_analysis_docx, ExportStudent, ExportType};
 
@@ -1260,4 +1306,344 @@ fn quality_analysis_docx_groups_by_class_with_per_type_ratio_and_rate() {
     assert!(xml.contains(">68.8%</w:t>"));
     assert!(xml.contains(">80</w:t>"));
     assert!(xml.contains(">未提交</w:t>"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_falls_back_to_next_port_and_client_uses_discovered_port() {
+    let temp = TempDir::new("mocha-port-fallback");
+    let blocker = tokio::net::TcpListener::bind(("0.0.0.0", mocha_core::lan::HTTP_PORT))
+        .await
+        .expect("预占默认 HTTP 端口 41731 失败（请确保测试前 41731 空闲）");
+    let service = ExamService::with_state_path(
+        temp.path().join("results"),
+        temp.path().join(".exam-state.json"),
+        Some(&sample_paper_path()),
+        None,
+    );
+    service.start().await.unwrap();
+    let port = service.http_port();
+    assert!(port > mocha_core::lan::HTTP_PORT);
+    assert_eq!(service.dashboard()["httpPort"], json!(port));
+    let health = mocha_core::lan::http_request_json_on(
+        "127.0.0.1",
+        port,
+        "/api/health",
+        "GET",
+        None,
+        &[],
+        2000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(health["examId"], service.dashboard()["examId"]);
+
+    let client = ClientService::new(temp.path().join("client-data"));
+    client.start().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if client.connection()["connected"].as_bool().unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("客户端未通过 UDP 发现连接到非默认端口服务端");
+    assert_eq!(client.connection()["httpPort"], json!(port));
+
+    let paper = client.paper().await.unwrap();
+    assert_eq!(paper["examId"], service.dashboard()["examId"]);
+    let login = client
+        .login(&json!({"classId": "2401", "name": "备用端口考生", "studentId": "03"}))
+        .await
+        .unwrap();
+    assert!(login["student"]["studentId"].is_string());
+    let submit = client
+        .submit(&correct_answers(&sample_paper()))
+        .await
+        .unwrap();
+    assert_eq!(submit["ok"], true);
+    let dashboard = service.dashboard();
+    let row = dashboard["students"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "备用端口考生")
+        .unwrap();
+    assert_eq!(row["submitted"], true);
+    assert_eq!(row["score"], 100);
+
+    client.close();
+    service.close();
+    drop(blocker);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn student_id_name_mismatch_rejected_and_profile_conflict_checked() {
+    let temp = TempDir::new("mocha-id-name-mismatch");
+    let service = ExamService::with_state_path(
+        temp.path().join("results"),
+        temp.path().join(".exam-state.json"),
+        Some(&sample_paper_path()),
+        None,
+    );
+    let rejections = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let saved = rejections.clone();
+    service.set_event_handler(Arc::new(move |event| {
+        if let ServerEvent::LoginRejected(details) = event {
+            saved.lock().unwrap().push(details);
+        }
+    }));
+    service.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let exam_id = service.exam_id();
+
+    let a = json!({"candidateId": "cid-a", "classId": "2401", "name": "张三", "studentId": "05"});
+    login_http("client-A", &a, "192.168.1.21", false, &exam_id)
+        .await
+        .unwrap();
+    let a_client_id = service.dashboard()["students"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["candidateId"] == "cid-a")
+        .unwrap()["clientId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let b = json!({"candidateId": "cid-b", "classId": "2401", "name": "李四", "studentId": "05"});
+    let check: Value = http_request_json(
+        "127.0.0.1",
+        "/api/identity-check",
+        "POST",
+        Some(&json!({"examId": exam_id, "student": b})),
+        &[],
+        2000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(check["conflict"], Value::Null);
+    assert_eq!(check["mismatch"]["name"], "张三");
+    let self_check: Value = http_request_json(
+        "127.0.0.1",
+        "/api/identity-check",
+        "POST",
+        Some(&json!({"examId": exam_id, "student": {"classId": "2401", "name": "张三", "studentId": "05"}})),
+        &[],
+        2000,
+    )
+    .await
+    .unwrap();
+    assert!(
+        self_check["rejection"].as_str().unwrap_or("").contains("正在考试中"),
+        "{self_check}"
+    );
+
+    let active_err = login_http("client-B", &b, "192.168.1.22", true, &exam_id)
+        .await
+        .unwrap_err();
+    assert!(active_err.contains("张三") && active_err.contains("正在考试"), "{active_err}");
+
+    service.set_client_logged_in(&a_client_id, false);
+    service.set_client_last_seen(&a_client_id, chrono::Utc::now().timestamp_millis() - 60_000);
+    let offline_err = login_http("client-B", &b, "192.168.1.22", true, &exam_id)
+        .await
+        .unwrap_err();
+    assert!(
+        offline_err.contains("张三") && offline_err.contains("当前未在考试"),
+        "{offline_err}"
+    );
+    assert_eq!(rejections.lock().unwrap().len(), 2);
+    assert!(rejections.lock().unwrap().iter().all(|d| d["kind"] == "login-rejected"
+        && !d["reason"].as_str().unwrap_or("").is_empty()
+        && d["previous"].is_object()
+        && d["current"].is_object()));
+    assert!(service
+        .dashboard()["students"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["candidateId"] != "cid-b"));
+
+    // Student A submits with original name, then mismatch is reported as 已提交试卷 (not self submitted).
+    let a_paper = sample_paper();
+    let sub_file = temp.path().join("a-submit.sqlite3");
+    create_submission_database(
+        &sub_file,
+        &a_paper,
+        &exam_id,
+        &Student {
+            candidate_id: "cid-a".into(),
+            class_id: "2401".into(),
+            name: "张三".into(),
+            student_id: "05".into(),
+            ip: None,
+        },
+        &correct_answers(&a_paper),
+    )
+    .unwrap();
+    upload_db(&sub_file, "2401", &a_client_id, &exam_id, "cid-a")
+        .await
+        .unwrap();
+    assert_eq!(
+        service.dashboard()["students"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["candidateId"] == "cid-a")
+            .unwrap()["submitted"],
+        true
+    );
+
+    let raw_mismatch = http_request_raw(
+        "127.0.0.1",
+        "/api/login",
+        "POST",
+        &[("Content-Type".into(), "application/json".into())],
+        Some(
+            serde_json::to_vec(&json!({
+                "clientId": "client-B2", "lanIp": "192.168.1.22", "examId": exam_id,
+                "confirmDuplicate": true, "student": b,
+            }))
+            .unwrap(),
+        ),
+        3000,
+    )
+    .await
+    .unwrap_err();
+    assert!(raw_mismatch.contains("已提交试卷") && raw_mismatch.contains("张三"), "{raw_mismatch}");
+
+    // update_student_profile rejects studentId collision with another candidate.
+    let c = json!({"candidateId": "cid-c", "classId": "2401", "name": "王五", "studentId": "06"});
+    login_http("client-C", &c, "192.168.1.23", false, &exam_id)
+        .await
+        .unwrap();
+    let c_client_id = service.dashboard()["students"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["candidateId"] == "cid-c")
+        .unwrap()["clientId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let conflict_err = service
+        .update_student_profile(&c_client_id, "studentId", &json!("5"))
+        .err()
+        .expect("学号冲突修改应被拒绝")
+        .to_string();
+    assert!(conflict_err.contains("05") || conflict_err.contains("张三"), "{conflict_err}");
+    assert_eq!(
+        service
+            .dashboard()["students"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["candidateId"] == "cid-c")
+            .unwrap()["studentId"],
+        "06"
+    );
+
+    service.close();
+}
+
+#[tokio::test]
+async fn crash_recovery_restores_submitted_results_and_state_saver_never_starves() {
+    let temp = TempDir::new("mocha-crash-recovery");
+    let results_dir = temp.path().join("results");
+    let state_path = temp.path().join(".exam-state.json");
+    let service = ExamService::with_state_path(
+        results_dir.clone(),
+        state_path.clone(),
+        Some(&sample_paper_path()),
+        None,
+    );
+    service.start().await.unwrap();
+
+    let exam_id = service.exam_id();
+    let student = json!({"candidateId": "candidate-rec-01", "classId": "2401", "name": "恢复甲", "studentId": "01"});
+    login_http("client-rec-1", &student, "127.0.0.1", false, &exam_id)
+        .await
+        .unwrap();
+
+    for _ in 0..14 {
+        heartbeat_http(&json!({
+            "clientId": "client-rec-1",
+            "lanIp": "127.0.0.1",
+            "student": student,
+            "examId": exam_id,
+        }))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    let saved_json: Value = serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert!(
+        saved_json["clients"].as_array().map(|arr| !arr.is_empty()).unwrap_or(false),
+        "状态保存线程在高频心跳下被饿死，未及时写入考生记录"
+    );
+
+    let private = sample_paper();
+    let file = temp.path().join("sub-rec.sqlite3");
+    create_submission_database(
+        &file,
+        &private,
+        &exam_id,
+        &mocha_core::exam::student_from_json(&student),
+        &correct_answers(&private),
+    )
+    .unwrap();
+    let upload = upload_db(&file, "2401", "client-rec-1", &exam_id, "candidate-rec-01")
+        .await
+        .unwrap();
+    assert_eq!(upload["finalScore"], 100);
+
+    let hb = heartbeat_http(&json!({
+        "clientId": "client-rec-1",
+        "lanIp": "127.0.0.1",
+        "student": student,
+        "examId": exam_id,
+        "submitted": false,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(hb["submitted"], true);
+    assert_eq!(service.dashboard()["students"][0]["submitted"], true);
+
+    service.close();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let stale = json!({
+        "version": 1,
+        "examId": exam_id,
+        "paperFileName": "测试试卷.md",
+        "clients": [],
+    });
+    std::fs::write(&state_path, serde_json::to_string(&stale).unwrap()).unwrap();
+
+    let other_exam_file = results_dir.join("2401").join("2401-别人-02-other-cid.sqlite3");
+    let other_student = json!({"candidateId": "other-cid", "classId": "2401", "name": "别人", "studentId": "02"});
+    create_submission_database(
+        &other_exam_file,
+        &private,
+        "some-other-exam-id",
+        &mocha_core::exam::student_from_json(&other_student),
+        &correct_answers(&private),
+    )
+    .unwrap();
+
+    let restored = ExamService::with_state_path(results_dir.clone(), state_path.clone(), None, None);
+    restored.restore_paper(&sample_paper_path()).unwrap();
+    assert!(restored.has_submitted(&student));
+    let dash = restored.dashboard();
+    let list = dash["students"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "跨批次或其他考生的成绩文件不应混入恢复结果");
+    assert_eq!(list[0]["submitted"], true);
+    assert_eq!(list[0]["score"], 100);
+    assert_eq!(list[0]["candidateId"], "candidate-rec-01");
+
+    restored.load_paper(&sample_paper_path(), true, None).unwrap();
+    assert_eq!(restored.client_count(), 0);
+    assert!(!restored.has_submitted(&student));
 }

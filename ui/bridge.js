@@ -74,6 +74,8 @@
       onExamReset: (callback) => listen('client:exam-reset', callback),
       onForceLogout: (callback) => listen('client:force-logout', callback),
       onStudentUpdated: (callback) => listen('client:student-updated', callback),
+      onSubmitted: (callback) => listen('client:submitted', callback),
+      onCloseRequested: (callback) => listen('client:close-requested', callback),
     };
   }
 })();
