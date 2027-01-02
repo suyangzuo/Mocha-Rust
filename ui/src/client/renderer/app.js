@@ -43,7 +43,7 @@ function renderExamStudentInfo() {
 const toastElement = document.getElementById('toast');
 const toastTextElement = document.getElementById('toast-text');
 const toastCloseButton = document.getElementById('toast-close');
-let toastRemainingMs = 5000;
+let toastRemainingMs = 10000;
 let toastStartedAt = 0;
 
 function hideToast() {
@@ -64,7 +64,7 @@ function toast(message, tone = '') {
   toastElement.classList.toggle('toast-danger', tone === 'danger');
   toastElement.classList.toggle('toast-success', tone === 'success');
   toastElement.classList.remove('hidden');
-  startToastTimer(5000);
+  startToastTimer(10000);
 }
 
 toastCloseButton.addEventListener('click', hideToast);

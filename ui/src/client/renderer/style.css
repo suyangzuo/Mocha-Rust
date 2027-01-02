@@ -85,7 +85,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 :root[data-theme="light"] .question-body { border: solid 1px #555 }
 :root[data-theme="light"] .section-heading { background: transparent; }
 .blank-token { display: inline-block; color: #fbbf24; font-size: 12px; font-weight: 600; padding: 0 5px; }
-:root[data-theme="light"] .blank-token { color: gold; }
+:root[data-theme="light"] .blank-token { color: #fb9d2c; }
 .question-text code .blank-token { color: gold; padding: 0; }
 .options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .option { position: relative; display: flex; align-items: center; gap: 11px; min-height: 43px; padding: 10px 13px; border: 2px solid var(--border); border-radius: 7px; cursor: pointer; background: var(--surface-raised); }

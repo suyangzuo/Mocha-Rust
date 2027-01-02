@@ -53,18 +53,28 @@ function scheduleToastAutoHide(delay) {
   }, delay);
 }
 
-function toast(message) {
+function toast(message, tone) {
+  const resolvedTone = tone || (/失败|无法|错误/.test(message) ? 'danger' : 'success');
   const node = document.getElementById('toast');
-  node.textContent = message;
+  document.getElementById('toast-text').textContent = message;
+  node.classList.toggle('toast-danger', resolvedTone === 'danger');
+  node.classList.toggle('toast-success', resolvedTone !== 'danger');
   node.classList.remove('hidden');
-  scheduleToastAutoHide(4000);
+  scheduleToastAutoHide(10000);
 }
+
+document.getElementById('toast-close').addEventListener('click', () => {
+  const node = document.getElementById('toast');
+  clearTimeout(node.timer);
+  clearTimeout(toast.timer);
+  node.classList.add('hidden');
+});
 
 document.getElementById('toast').addEventListener('mouseenter', () => clearTimeout(toast.timer));
 document.getElementById('toast').addEventListener('mouseleave', () => {
   const node = document.getElementById('toast');
   if (!node.classList.contains('hidden')) {
-    const remaining = Math.max(300, (toast.duration || 4000) - (Date.now() - (toast.startedAt || Date.now())));
+    const remaining = Math.max(300, (toast.duration || 10000) - (Date.now() - (toast.startedAt || Date.now())));
     scheduleToastAutoHide(remaining);
   }
 });
@@ -483,7 +493,7 @@ async function refresh() {
     }
     refreshFailed = false;
   } catch (error) {
-    if (!refreshFailed) toast('仪表盘数据暂时无法更新，正在自动重试。');
+    if (!refreshFailed) toast('仪表盘数据暂时无法更新，正在自动重试。', 'danger');
     refreshFailed = true;
   } finally {
     refreshing = false;
@@ -536,8 +546,8 @@ setView(currentView);
 
 async function importPaper() {
   const result = await window.serverApi.importPaper();
-  if (result.error) toast(`试卷导入失败：${result.error}`);
-  else if (!result.canceled) toast('试卷导入成功，客户端现在可以读取。');
+  if (result.error) toast(`试卷导入失败：${result.error}`, 'danger');
+  else if (!result.canceled) toast('试卷导入成功，客户端现在可以读取。', 'success');
   refresh();
 }
 const importPaperIcon = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M12 18v-6M9 15l3-3 3 3"/>';
@@ -584,11 +594,11 @@ document.getElementById('confirm-delete').addEventListener('click', async () => 
   try {
     await window.serverApi.deletePaper();
     closeDeleteModal();
-    toast('当前试卷已删除。');
+    toast('当前试卷已删除。', 'success');
     await refresh();
     document.getElementById('import-paper').focus();
   } catch (error) {
-    toast(`删除试卷失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
+    toast(`删除试卷失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`, 'danger');
   } finally {
     confirmButton.disabled = false;
     cancelButton.disabled = false;
@@ -599,9 +609,9 @@ document.getElementById('export-grades').addEventListener('click', async () => {
   button.disabled = true;
   try {
     const result = await window.serverApi.exportGrades();
-    toast(`已导出成绩质量分析文档：${result.directory}`);
+    toast(`已导出成绩质量分析文档：${result.directory}`, 'success');
   } catch (error) {
-    toast(`成绩导出失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
+    toast(`成绩导出失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`, 'danger');
   } finally {
     button.disabled = !currentPaperReady;
   }
@@ -669,9 +679,9 @@ document.getElementById('confirm-reset').addEventListener('click', async () => {
   try {
     await window.serverApi.resetExam();
     closeResetModal();
-    toast('考试已重置，客户端可以重新登录作答。');
+    toast('考试已重置，客户端可以重新登录作答。', 'success');
   } catch (error) {
-    toast(`重置考试失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
+    toast(`重置考试失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`, 'danger');
   } finally {
     confirmButton.disabled = false;
     cancelButton.disabled = false;
@@ -711,10 +721,10 @@ document.getElementById('confirm-delete-student').addEventListener('click', asyn
   try {
     await window.serverApi.deleteStudent(clientId);
     closeDeleteStudentModal();
-    toast('考生考试进度已删除。');
+    toast('考生考试进度已删除。', 'success');
     await refresh();
   } catch (error) {
-    toast(`删除考生失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
+    toast(`删除考生失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`, 'danger');
   } finally {
     confirmButton.disabled = false;
     cancelButton.disabled = false;
@@ -839,7 +849,7 @@ function finishProfileEdit() {
     }
     openProfileEditModal({ ...edit, value });
   } catch (error) {
-    toast(error.message);
+    toast(error.message, 'danger');
   }
 }
 
@@ -1055,7 +1065,7 @@ document.getElementById('confirm-profile-edit').addEventListener('click', async 
     const label = edit.field === 'name' ? '姓名' : '学号';
     showProfileNotification(result.synced ? `${label}修改已同步到客户端` : `${label}修改已保存，将在客户端上线后同步`);
   } catch (error) {
-    toast(`修改失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
+    toast(`修改失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`, 'danger');
   } finally {
     confirmButton.disabled = false;
     cancelButton.disabled = false;
@@ -1160,10 +1170,10 @@ document.getElementById('restore-previous-exam').addEventListener('click', async
   try {
     await window.serverApi.restoreExam();
     closeStartupRecovery();
-    toast('已恢复上次考试。');
+    toast('已恢复上次考试。', 'success');
     await refresh();
   } catch (error) {
-    toast(`恢复考试失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
+    toast(`恢复考试失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`, 'danger');
   } finally {
     yes.disabled = false;
     no.disabled = false;
@@ -1177,10 +1187,10 @@ document.getElementById('discard-previous-exam').addEventListener('click', async
   try {
     await window.serverApi.deletePaper();
     closeStartupRecovery();
-    toast('已放弃上次考试，当前未导入试卷。');
+    toast('已放弃上次考试，当前未导入试卷。', 'success');
     await refresh();
   } catch (error) {
-    toast(`放弃上次考试失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`);
+    toast(`放弃上次考试失败：${error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')}`, 'danger');
   } finally {
     yes.disabled = false;
     no.disabled = false;

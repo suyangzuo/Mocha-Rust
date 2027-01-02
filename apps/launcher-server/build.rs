@@ -30,10 +30,10 @@ fn main() {
 
     let mut res = WindowsResource::new();
     res.set_icon(&workspace.join("assets/server.ico").to_string_lossy());
-    res.set_version_info(VersionInfo::FILEVERSION, (1u64 << 48) | (2u64 << 32) | (0u64 << 16));
-    res.set_version_info(VersionInfo::PRODUCTVERSION, (1u64 << 48) | (2u64 << 32) | (0u64 << 16));
-    res.set("FileVersion", "1.2.0");
-    res.set("ProductVersion", "1.2.0");
+    res.set_version_info(VersionInfo::FILEVERSION, (1u64 << 48) | (2u64 << 32) | (1u64 << 16));
+    res.set_version_info(VersionInfo::PRODUCTVERSION, (1u64 << 48) | (2u64 << 32) | (1u64 << 16));
+    res.set("FileVersion", "1.2.1");
+    res.set("ProductVersion", "1.2.1");
     res.set("ProductName", "摩卡局域网考试系统");
     res.set("FileDescription", "摩卡局域网考试系统-Rust");
     res.set("CompanyName", "NTZZ - 苏扬");
